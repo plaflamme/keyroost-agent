@@ -17,7 +17,10 @@ use crate::{
         CardOperationOutcome,
         piv::{PivCard, PivKeyInfo},
     },
-    protocol::ssh::cache::{IdentityCache, SignOutcome},
+    protocol::ssh::{
+        backend::SshBackend,
+        cache::{IdentityCache, SignOutcome},
+    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,30 +44,6 @@ impl PivSshFrontend {
         }
     }
 
-    pub(crate) async fn disconnect(&self) {
-        self.card.disconnect().await;
-    }
-
-    pub(crate) fn has_cached_identity(&self, credential: &PublicCredential) -> bool {
-        self.cache.get(credential).is_some()
-    }
-
-    pub(crate) fn clear_cache(&self) {
-        self.cache.clear();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn seed_cache_for_test(&self, credential: PublicCredential) {
-        self.cache.replace([(
-            credential,
-            PivCachedIdentity {
-                slot: Slot::Authentication,
-                key_alg: KeyAlg::Ed25519,
-                serial: Some(1),
-            },
-        )]);
-    }
-
     pub(crate) fn probe_identities(
         reader: &str,
         slots: Option<Vec<Slot>>,
@@ -72,8 +51,23 @@ impl PivSshFrontend {
         let keys = PivCard::list_keys_ephemeral(reader, slots)?;
         Ok(keys.into_iter().any(|key| key_to_identity(key).is_ok()))
     }
+}
 
-    pub(crate) async fn request_identities(&self) -> Result<Vec<Identity>, crate::Error> {
+#[ssh_agent_lib::async_trait]
+impl SshBackend for PivSshFrontend {
+    async fn disconnect(&self) {
+        self.card.disconnect().await;
+    }
+
+    fn clear_cache(&self) {
+        self.cache.clear();
+    }
+
+    fn has_cached_identity(&self, credential: &PublicCredential) -> bool {
+        self.cache.get(credential).is_some()
+    }
+
+    async fn request_identities(&self) -> Result<Vec<Identity>, crate::Error> {
         let keys = self.card.list_keys().await?;
         let discovered = keys_to_identities(keys);
         self.cache.replace(
@@ -84,13 +78,13 @@ impl PivSshFrontend {
         Ok(discovered.into_iter().map(|(id, _)| id).collect())
     }
 
-    pub(crate) async fn sign(
+    async fn sign(
         &self,
-        public_credential: &PublicCredential,
+        credential: &PublicCredential,
         data: &[u8],
         rsa_sig_hash: Option<HashAlg>,
     ) -> Result<SignOutcome, crate::Error> {
-        if let Some(cached) = self.cache.get(public_credential) {
+        if let Some(cached) = self.cache.get(credential) {
             let Some(prepared) = prepare_sign_input(cached.key_alg, data)? else {
                 return Ok(SignOutcome::NotFound);
             };
@@ -138,7 +132,7 @@ impl PivSshFrontend {
 
         let matched = identities
             .into_iter()
-            .find(|(id, _)| &id.credential == public_credential);
+            .find(|(id, _)| &id.credential == credential);
 
         let Some((_, meta)) = matched else {
             tracing::debug!("no matching PIV identity for requested public key");

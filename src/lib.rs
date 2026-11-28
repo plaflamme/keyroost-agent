@@ -8,6 +8,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::UnixListener;
 use tracing::debug;
@@ -26,7 +27,10 @@ use crate::{
     idle::{AbortOnDrop, IdleTracker, run_idle_disconnect_loop, run_with_idle_exit},
     protocol::{
         gpg::{GPG_OPENPGP_SLOTS, GpgAgent, serve as serve_gpg},
-        ssh::{SshAgent, openpgp::OpenPgpSshFrontend, piv::PivSshFrontend, serve as serve_ssh},
+        ssh::{
+            SshAgent, backend::SshBackend, openpgp::OpenPgpSshFrontend, piv::PivSshFrontend,
+            serve as serve_ssh,
+        },
     },
 };
 pub use keyroost_piv::Slot as PivSlot;
@@ -479,12 +483,14 @@ pub async fn run_with_listeners(
     });
 
     let ssh_agent = listeners.ssh.as_ref().map(|_| {
-        SshAgent::new(
-            piv_card.map(PivSshFrontend::new),
-            openpgp_card.clone().map(OpenPgpSshFrontend::new),
-            idle_tracker.clone(),
-            pin_cache.clone(),
-        )
+        let mut backends: Vec<Arc<dyn SshBackend>> = Vec::new();
+        if let Some(piv) = piv_card {
+            backends.push(Arc::new(PivSshFrontend::new(piv)));
+        }
+        if let Some(openpgp) = openpgp_card.clone() {
+            backends.push(Arc::new(OpenPgpSshFrontend::new(openpgp)));
+        }
+        SshAgent::new(backends, idle_tracker.clone(), pin_cache.clone())
     });
 
     let gpg_socket_name = listeners.gpg_socket_name.or_else(|| {
