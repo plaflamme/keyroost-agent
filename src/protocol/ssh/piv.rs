@@ -17,21 +17,52 @@ use crate::{
         CardOperationOutcome,
         piv::{PivCard, PivKeyInfo},
     },
-    protocol::ssh::cache::{PivCachedIdentity, SignOutcome, SignResult},
+    protocol::ssh::cache::{IdentityCache, SignOutcome},
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PivCachedIdentity {
+    slot: Slot,
+    key_alg: KeyAlg,
+    serial: Option<u128>,
+}
 
 #[derive(Clone)]
 pub(crate) struct PivSshFrontend {
     card: PivCard,
+    cache: IdentityCache<PivCachedIdentity>,
 }
 
 impl PivSshFrontend {
     pub(crate) fn new(card: PivCard) -> Self {
-        Self { card }
+        Self {
+            card,
+            cache: IdentityCache::new(),
+        }
     }
 
     pub(crate) async fn disconnect(&self) {
         self.card.disconnect().await;
+    }
+
+    pub(crate) fn has_cached_identity(&self, credential: &PublicCredential) -> bool {
+        self.cache.get(credential).is_some()
+    }
+
+    pub(crate) fn clear_cache(&self) {
+        self.cache.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_cache_for_test(&self, credential: PublicCredential) {
+        self.cache.replace([(
+            credential,
+            PivCachedIdentity {
+                slot: Slot::Authentication,
+                key_alg: KeyAlg::Ed25519,
+                serial: Some(1),
+            },
+        )]);
     }
 
     pub(crate) fn probe_identities(
@@ -42,26 +73,26 @@ impl PivSshFrontend {
         Ok(keys.into_iter().any(|key| key_to_identity(key).is_ok()))
     }
 
-    pub(crate) async fn request_identities_with_metadata(
-        &self,
-    ) -> Result<Vec<(Identity, PivCachedIdentity)>, crate::Error> {
+    pub(crate) async fn request_identities(&self) -> Result<Vec<Identity>, crate::Error> {
         let keys = self.card.list_keys().await?;
-        Ok(keys_to_identities(keys))
+        let discovered = keys_to_identities(keys);
+        self.cache.replace(
+            discovered
+                .iter()
+                .map(|(id, meta)| (id.credential.clone(), *meta)),
+        );
+        Ok(discovered.into_iter().map(|(id, _)| id).collect())
     }
 
     pub(crate) async fn sign(
         &self,
         public_credential: &PublicCredential,
-        cached: Option<PivCachedIdentity>,
         data: &[u8],
         rsa_sig_hash: Option<HashAlg>,
-    ) -> Result<SignResult<PivCachedIdentity>, crate::Error> {
-        if let Some(cached) = cached {
+    ) -> Result<SignOutcome, crate::Error> {
+        if let Some(cached) = self.cache.get(public_credential) {
             let Some(prepared) = prepare_sign_input(cached.key_alg, data)? else {
-                return Ok(SignResult {
-                    discovered: None,
-                    outcome: SignOutcome::NotFound,
-                });
+                return Ok(SignOutcome::NotFound);
             };
             match self
                 .card
@@ -77,16 +108,10 @@ impl PivSshFrontend {
             {
                 Ok(CardOperationOutcome::Completed(raw_sig)) => {
                     let signature = encode_signature(cached.key_alg, &raw_sig, rsa_sig_hash)?;
-                    return Ok(SignResult {
-                        discovered: None,
-                        outcome: SignOutcome::Signed(signature),
-                    });
+                    return Ok(SignOutcome::Signed(signature));
                 }
                 Ok(CardOperationOutcome::UserCancelled) => {
-                    return Ok(SignResult {
-                        discovered: None,
-                        outcome: SignOutcome::UserCancelled,
-                    });
+                    return Ok(SignOutcome::UserCancelled);
                 }
                 Ok(CardOperationOutcome::NotFound) => {
                     tracing::debug!(
@@ -105,10 +130,11 @@ impl PivSshFrontend {
 
         let keys = self.card.refresh_and_list_keys().await?;
         let identities = keys_to_identities(keys);
-        let discovered: Vec<(PublicCredential, PivCachedIdentity)> = identities
-            .iter()
-            .map(|(id, meta)| (id.credential.clone(), *meta))
-            .collect();
+        self.cache.replace(
+            identities
+                .iter()
+                .map(|(id, meta)| (id.credential.clone(), *meta)),
+        );
 
         let matched = identities
             .into_iter()
@@ -116,17 +142,11 @@ impl PivSshFrontend {
 
         let Some((_, meta)) = matched else {
             tracing::debug!("no matching PIV identity for requested public key");
-            return Ok(SignResult {
-                discovered: Some(discovered),
-                outcome: SignOutcome::NotFound,
-            });
+            return Ok(SignOutcome::NotFound);
         };
 
         let Some(prepared) = prepare_sign_input(meta.key_alg, data)? else {
-            return Ok(SignResult {
-                discovered: Some(discovered),
-                outcome: SignOutcome::NotFound,
-            });
+            return Ok(SignOutcome::NotFound);
         };
 
         let outcome = match self
@@ -141,10 +161,7 @@ impl PivSshFrontend {
             CardOperationOutcome::NotFound => SignOutcome::NotFound,
         };
 
-        Ok(SignResult {
-            discovered: Some(discovered),
-            outcome,
-        })
+        Ok(outcome)
     }
 }
 

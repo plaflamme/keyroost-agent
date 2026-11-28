@@ -10,13 +10,7 @@ use ssh_agent_lib::{
 use tokio::net::UnixListener;
 use tracing::{debug, trace};
 
-use crate::{
-    idle::IdleTracker,
-    pin_cache::PinCache,
-    protocol::ssh::cache::{
-        CachedIdentity, IdentityCache, OpenPgpCachedIdentity, PivCachedIdentity, SignOutcome,
-    },
-};
+use crate::{idle::IdleTracker, pin_cache::PinCache, protocol::ssh::cache::SignOutcome};
 
 #[derive(Clone)]
 pub(crate) struct SshAgent {
@@ -24,7 +18,6 @@ pub(crate) struct SshAgent {
     openpgp: Option<openpgp::OpenPgpSshFrontend>,
     idle_tracker: IdleTracker,
     pin_cache: Option<PinCache>,
-    identity_cache: IdentityCache,
 }
 
 impl SshAgent {
@@ -39,7 +32,6 @@ impl SshAgent {
             openpgp,
             idle_tracker,
             pin_cache,
-            identity_cache: IdentityCache::new(),
         }
     }
 
@@ -59,41 +51,12 @@ impl SshAgent {
     }
 
     pub(crate) fn clear_identity_cache(&self) {
-        self.identity_cache.clear();
-    }
-
-    async fn sign_piv(
-        &self,
-        credential: &PublicCredential,
-        cached: Option<PivCachedIdentity>,
-        data: &[u8],
-        rsa_sig_hash: Option<HashAlg>,
-    ) -> Result<Option<SignOutcome>, AgentError> {
-        let Some(piv) = &self.piv else {
-            return Ok(None);
-        };
-        let result = piv.sign(credential, cached, data, rsa_sig_hash).await?;
-        if let Some(discovered) = result.discovered {
-            self.identity_cache.replace_piv(discovered);
+        if let Some(piv) = &self.piv {
+            piv.clear_cache();
         }
-        Ok(Some(result.outcome))
-    }
-
-    async fn sign_openpgp(
-        &self,
-        credential: &PublicCredential,
-        cached: Option<OpenPgpCachedIdentity>,
-        data: &[u8],
-        rsa_sig_hash: Option<HashAlg>,
-    ) -> Result<Option<SignOutcome>, AgentError> {
-        let Some(openpgp) = &self.openpgp else {
-            return Ok(None);
-        };
-        let result = openpgp.sign(credential, cached, data, rsa_sig_hash).await?;
-        if let Some(discovered) = result.discovered {
-            self.identity_cache.replace_openpgp(discovered);
+        if let Some(openpgp) = &self.openpgp {
+            openpgp.clear_cache();
         }
-        Ok(Some(result.outcome))
     }
 }
 
@@ -104,22 +67,10 @@ impl ssh_agent_lib::agent::Session for SshAgent {
         self.idle_tracker.record_activity();
         let mut identities = Vec::new();
         if let Some(piv) = &self.piv {
-            let discovered = piv.request_identities_with_metadata().await?;
-            self.identity_cache.replace_piv(
-                discovered
-                    .iter()
-                    .map(|(id, meta)| (id.credential.clone(), *meta)),
-            );
-            identities.extend(discovered.into_iter().map(|(id, _)| id));
+            identities.extend(piv.request_identities().await?);
         }
         if let Some(openpgp) = &self.openpgp {
-            let discovered = openpgp.request_identities_with_metadata().await?;
-            self.identity_cache.replace_openpgp(
-                discovered
-                    .iter()
-                    .map(|(id, meta)| (id.credential.clone(), *meta)),
-            );
-            identities.extend(discovered.into_iter().map(|(id, _)| id));
+            identities.extend(openpgp.request_identities().await?);
         }
         self.idle_tracker.record_activity();
         Ok(identities)
@@ -140,50 +91,51 @@ impl ssh_agent_lib::agent::Session for SshAgent {
         let mut skip_piv = false;
         let mut skip_openpgp = false;
 
-        if let Some(cached) = self.identity_cache.get(&request.credential) {
-            let outcome = match cached {
-                CachedIdentity::Piv(piv_cached) => {
-                    skip_piv = true;
-                    self.sign_piv(
-                        &request.credential,
-                        Some(piv_cached),
-                        &request.data,
-                        rsa_sig_hash,
-                    )
-                    .await?
-                }
-                CachedIdentity::OpenPgp(pgp_cached) => {
-                    skip_openpgp = true;
-                    self.sign_openpgp(
-                        &request.credential,
-                        Some(pgp_cached),
-                        &request.data,
-                        rsa_sig_hash,
-                    )
-                    .await?
-                }
-            };
-
-            match outcome {
-                Some(SignOutcome::Signed(signature)) => {
+        if let Some(piv) = &self.piv
+            && piv.has_cached_identity(&request.credential)
+        {
+            skip_piv = true;
+            match piv
+                .sign(&request.credential, &request.data, rsa_sig_hash)
+                .await?
+            {
+                SignOutcome::Signed(signature) => {
                     self.idle_tracker.record_activity();
                     return Ok(signature);
                 }
-                Some(SignOutcome::UserCancelled) => {
+                SignOutcome::UserCancelled => {
                     self.idle_tracker.record_activity();
                     return Err(AgentError::Failure);
                 }
-                Some(SignOutcome::NotFound) => {}
-                None => self.identity_cache.evict(&request.credential),
+                SignOutcome::NotFound => {}
+            }
+        } else if let Some(openpgp) = &self.openpgp
+            && openpgp.has_cached_identity(&request.credential)
+        {
+            skip_openpgp = true;
+            match openpgp
+                .sign(&request.credential, &request.data, rsa_sig_hash)
+                .await?
+            {
+                SignOutcome::Signed(signature) => {
+                    self.idle_tracker.record_activity();
+                    return Ok(signature);
+                }
+                SignOutcome::UserCancelled => {
+                    self.idle_tracker.record_activity();
+                    return Err(AgentError::Failure);
+                }
+                SignOutcome::NotFound => {}
             }
         }
 
         if !skip_piv
-            && let Some(outcome) = self
-                .sign_piv(&request.credential, None, &request.data, rsa_sig_hash)
-                .await?
+            && let Some(piv) = &self.piv
         {
-            match outcome {
+            match piv
+                .sign(&request.credential, &request.data, rsa_sig_hash)
+                .await?
+            {
                 SignOutcome::Signed(signature) => {
                     self.idle_tracker.record_activity();
                     return Ok(signature);
@@ -197,11 +149,12 @@ impl ssh_agent_lib::agent::Session for SshAgent {
         }
 
         if !skip_openpgp
-            && let Some(outcome) = self
-                .sign_openpgp(&request.credential, None, &request.data, rsa_sig_hash)
-                .await?
+            && let Some(openpgp) = &self.openpgp
         {
-            match outcome {
+            match openpgp
+                .sign(&request.credential, &request.data, rsa_sig_hash)
+                .await?
+            {
                 SignOutcome::Signed(signature) => {
                     self.idle_tracker.record_activity();
                     return Ok(signature);
@@ -267,11 +220,7 @@ fn format_credential(credential: &PublicCredential) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        AgentError, Extension, ProtoError, SshAgent,
-        cache::{CachedIdentity, IdentityCache, PivCachedIdentity},
-        format_credential, openpgp, piv,
-    };
+    use super::{AgentError, Extension, ProtoError, SshAgent, format_credential, openpgp, piv};
     use crate::{
         ConnectionMode,
         card::{openpgp::OpenPgpCard, piv::PivCard},
@@ -287,6 +236,25 @@ mod tests {
     };
     use std::time::Duration;
 
+    fn mock_piv_frontend() -> piv::PivSshFrontend {
+        piv::PivSshFrontend::new(PivCard::new(
+            "mock-reader".to_owned(),
+            None,
+            SystemPinentry::default(),
+            ConnectionMode::Persistent,
+            None,
+        ))
+    }
+
+    fn mock_openpgp_frontend() -> openpgp::OpenPgpSshFrontend {
+        openpgp::OpenPgpSshFrontend::new(OpenPgpCard::new(
+            "mock-reader".to_owned(),
+            SystemPinentry::default(),
+            ConnectionMode::Persistent,
+            None,
+        ))
+    }
+
     #[test]
     fn format_credential_shows_algorithm_and_fingerprint() {
         let cred = PublicCredential::Key(KeyData::Ed25519(Ed25519PublicKey([0x11; 32])));
@@ -297,19 +265,8 @@ mod tests {
     #[tokio::test]
     async fn remove_all_identities_and_lock_disconnect_cleanly() {
         let mut agent = SshAgent::new(
-            Some(piv::PivSshFrontend::new(PivCard::new(
-                "mock-reader".to_owned(),
-                None,
-                SystemPinentry::default(),
-                ConnectionMode::Persistent,
-                None,
-            ))),
-            Some(openpgp::OpenPgpSshFrontend::new(OpenPgpCard::new(
-                "mock-reader".to_owned(),
-                SystemPinentry::default(),
-                ConnectionMode::Persistent,
-                None,
-            ))),
+            Some(mock_piv_frontend()),
+            Some(mock_openpgp_frontend()),
             IdleTracker::new(),
             None,
         );
@@ -332,40 +289,55 @@ mod tests {
             SecretBox::from(Box::<str>::from("654321")),
         );
 
-        let identity_cache = IdentityCache::new();
-        let cred = PublicCredential::Key(KeyData::Ed25519(Ed25519PublicKey([0x42; 32])));
-        identity_cache.replace_piv([(
-            cred.clone(),
-            PivCachedIdentity {
-                slot: keyroost_piv::Slot::Authentication,
-                key_alg: keyroost_piv::KeyAlg::Ed25519,
-                serial: Some(1),
-            },
-        )]);
+        let piv = mock_piv_frontend();
+        let openpgp = mock_openpgp_frontend();
+        let piv_cred = PublicCredential::Key(KeyData::Ed25519(Ed25519PublicKey([0x42; 32])));
+        let openpgp_cred = PublicCredential::Key(KeyData::Ed25519(Ed25519PublicKey([0x43; 32])));
+        piv.seed_cache_for_test(piv_cred.clone());
+        openpgp.seed_cache_for_test(openpgp_cred.clone());
 
-        let mut agent = SshAgent {
-            piv: None,
-            openpgp: None,
-            idle_tracker: IdleTracker::new(),
-            pin_cache: Some(cache.clone()),
-            identity_cache: identity_cache.clone(),
-        };
+        let mut agent = SshAgent::new(
+            Some(piv.clone()),
+            Some(openpgp.clone()),
+            IdleTracker::new(),
+            Some(cache.clone()),
+        );
         let cloned_agent = agent.clone();
-        assert_eq!(
-            cloned_agent.identity_cache.get(&cred),
-            Some(CachedIdentity::Piv(PivCachedIdentity {
-                slot: keyroost_piv::Slot::Authentication,
-                key_alg: keyroost_piv::KeyAlg::Ed25519,
-                serial: Some(1),
-            }))
+        assert!(
+            cloned_agent
+                .piv
+                .as_ref()
+                .unwrap()
+                .has_cached_identity(&piv_cred)
+        );
+        assert!(
+            cloned_agent
+                .openpgp
+                .as_ref()
+                .unwrap()
+                .has_cached_identity(&openpgp_cred)
         );
 
         agent.remove_all_identities().await.unwrap();
 
         assert!(cache.get(Applet::Piv, Some(1)).is_none());
         assert!(cache.get(Applet::OpenPgp, Some(2)).is_none());
-        assert!(identity_cache.get(&cred).is_none());
-        assert!(cloned_agent.identity_cache.get(&cred).is_none());
+        assert!(!piv.has_cached_identity(&piv_cred));
+        assert!(!openpgp.has_cached_identity(&openpgp_cred));
+        assert!(
+            !cloned_agent
+                .piv
+                .as_ref()
+                .unwrap()
+                .has_cached_identity(&piv_cred)
+        );
+        assert!(
+            !cloned_agent
+                .openpgp
+                .as_ref()
+                .unwrap()
+                .has_cached_identity(&openpgp_cred)
+        );
     }
 
     #[tokio::test]
@@ -376,29 +348,26 @@ mod tests {
             Some(1),
             SecretBox::from(Box::<str>::from("123456")),
         );
-        let identity_cache = IdentityCache::new();
-        let cred = PublicCredential::Key(KeyData::Ed25519(Ed25519PublicKey([0x24; 32])));
-        identity_cache.replace_piv([(
-            cred.clone(),
-            PivCachedIdentity {
-                slot: keyroost_piv::Slot::Signature,
-                key_alg: keyroost_piv::KeyAlg::Ed25519,
-                serial: Some(1),
-            },
-        )]);
 
-        let mut agent = SshAgent {
-            piv: None,
-            openpgp: None,
-            idle_tracker: IdleTracker::new(),
-            pin_cache: Some(cache.clone()),
-            identity_cache: identity_cache.clone(),
-        };
+        let piv = mock_piv_frontend();
+        let openpgp = mock_openpgp_frontend();
+        let piv_cred = PublicCredential::Key(KeyData::Ed25519(Ed25519PublicKey([0x24; 32])));
+        let openpgp_cred = PublicCredential::Key(KeyData::Ed25519(Ed25519PublicKey([0x25; 32])));
+        piv.seed_cache_for_test(piv_cred.clone());
+        openpgp.seed_cache_for_test(openpgp_cred.clone());
+
+        let mut agent = SshAgent::new(
+            Some(piv.clone()),
+            Some(openpgp.clone()),
+            IdleTracker::new(),
+            Some(cache.clone()),
+        );
 
         agent.lock("passphrase".to_owned()).await.unwrap();
 
         assert!(cache.get(Applet::Piv, Some(1)).is_none());
-        assert!(identity_cache.get(&cred).is_none());
+        assert!(!piv.has_cached_identity(&piv_cred));
+        assert!(!openpgp.has_cached_identity(&openpgp_cred));
     }
 
     #[tokio::test]
