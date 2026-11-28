@@ -27,27 +27,16 @@ pub(crate) struct PivCachedIdentity {
     serial: Option<u128>,
 }
 
-#[derive(Clone)]
-pub(crate) struct PivSshFrontend {
-    card: PivCard,
-}
-
-impl PivSshFrontend {
-    pub(crate) fn new(card: PivCard) -> Self {
-        Self { card }
-    }
-
-    pub(crate) fn probe_identities(
-        reader: &str,
-        slots: Option<Vec<Slot>>,
-    ) -> Result<bool, crate::Error> {
-        let keys = PivCard::list_keys_ephemeral(reader, slots)?;
-        Ok(keys.into_iter().any(|key| key_to_identity(key).is_ok()))
-    }
+pub(crate) fn probe_identities(
+    reader: &str,
+    slots: Option<Vec<Slot>>,
+) -> Result<bool, crate::Error> {
+    let keys = PivCard::list_keys_ephemeral(reader, slots)?;
+    Ok(keys.into_iter().any(|key| key_to_identity(key).is_ok()))
 }
 
 #[ssh_agent_lib::async_trait]
-impl SshApplet for PivSshFrontend {
+impl SshApplet for PivCard {
     type Meta = PivCachedIdentity;
 
     fn name(&self) -> &'static str {
@@ -55,7 +44,7 @@ impl SshApplet for PivSshFrontend {
     }
 
     async fn disconnect(&self) {
-        self.card.disconnect().await;
+        PivCard::disconnect(self).await;
     }
 
     async fn list_identities(
@@ -63,9 +52,9 @@ impl SshApplet for PivSshFrontend {
         refresh: bool,
     ) -> Result<Vec<(Identity, Self::Meta)>, crate::Error> {
         let keys = if refresh {
-            self.card.refresh_and_list_keys().await?
+            self.refresh_and_list_keys().await?
         } else {
-            self.card.list_keys().await?
+            self.list_keys().await?
         };
         Ok(keys_to_identities(keys))
     }
@@ -81,7 +70,6 @@ impl SshApplet for PivSshFrontend {
             return Ok(CardOperationOutcome::NotFound);
         };
         match self
-            .card
             .sign_raw(
                 meta.slot,
                 meta.key_alg,
@@ -251,6 +239,9 @@ mod tests {
         };
         assert_eq!(rsa.n.as_bytes()[0], 0x00);
         assert_eq!(rsa.n.as_positive_bytes(), Some(modulus.as_slice()));
-        assert_eq!(rsa.e.as_positive_bytes(), Some([0x01, 0x00, 0x01].as_slice()));
+        assert_eq!(
+            rsa.e.as_positive_bytes(),
+            Some([0x01, 0x00, 0x01].as_slice())
+        );
     }
 }

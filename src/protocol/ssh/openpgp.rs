@@ -36,24 +36,13 @@ const SHA512_DIGEST_INFO_PREFIX: &[u8] = &[
     0x00, 0x04, 0x40,
 ];
 
-#[derive(Clone)]
-pub(crate) struct OpenPgpSshFrontend {
-    card: OpenPgpCard,
-}
-
-impl OpenPgpSshFrontend {
-    pub(crate) fn new(card: OpenPgpCard) -> Self {
-        Self { card }
-    }
-
-    pub(crate) fn probe_identities(reader: &str) -> Result<bool, crate::Error> {
-        let keys = OpenPgpCard::list_keys_ephemeral(reader, &SSH_OPENPGP_SLOTS)?;
-        Ok(!keys_to_identities(keys).is_empty())
-    }
+pub(crate) fn probe_identities(reader: &str) -> Result<bool, crate::Error> {
+    let keys = OpenPgpCard::list_keys_ephemeral(reader, &SSH_OPENPGP_SLOTS)?;
+    Ok(!keys_to_identities(keys).is_empty())
 }
 
 #[ssh_agent_lib::async_trait]
-impl SshApplet for OpenPgpSshFrontend {
+impl SshApplet for OpenPgpCard {
     type Meta = OpenPgpCachedIdentity;
 
     fn name(&self) -> &'static str {
@@ -61,14 +50,14 @@ impl SshApplet for OpenPgpSshFrontend {
     }
 
     async fn disconnect(&self) {
-        self.card.disconnect().await;
+        OpenPgpCard::disconnect(self).await;
     }
 
     async fn list_identities(
         &self,
         _refresh: bool,
     ) -> Result<Vec<(Identity, Self::Meta)>, crate::Error> {
-        let keys = self.card.list_keys(&SSH_OPENPGP_SLOTS).await?;
+        let keys = self.list_keys(&SSH_OPENPGP_SLOTS).await?;
         Ok(keys_to_identities(keys))
     }
 
@@ -81,7 +70,6 @@ impl SshApplet for OpenPgpSshFrontend {
     ) -> Result<CardOperationOutcome<Signature>, crate::Error> {
         let prepared = prepare_sign_input(meta.attrs, data, rsa_sig_hash)?;
         match self
-            .card
             .sign_raw(
                 meta.slot,
                 check_serial.then_some(meta.serial).flatten(),

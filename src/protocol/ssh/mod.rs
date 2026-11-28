@@ -164,7 +164,7 @@ fn format_credential(credential: &PublicCredential) -> String {
 mod tests {
     use super::{
         AgentError, Extension, Identity, ProtoError, PublicCredential, SignOutcome, SignRequest,
-        SshAgent, SshBackend, format_credential, openpgp, piv,
+        SshAgent, SshBackend, format_credential,
     };
     use crate::{
         ConnectionMode,
@@ -291,27 +291,23 @@ mod tests {
         Signature::new(Algorithm::Ed25519, vec![byte; 64]).unwrap()
     }
 
-    fn mock_piv_frontend() -> Arc<dyn SshBackend> {
-        Arc::new(super::backend::CachedSshBackend::new(
-            piv::PivSshFrontend::new(PivCard::new(
-                "mock-reader".to_owned(),
-                None,
-                SystemPinentry::default(),
-                ConnectionMode::Persistent,
-                None,
-            )),
-        ))
+    fn mock_piv_applet() -> Arc<dyn SshBackend> {
+        Arc::new(super::backend::CachedSshBackend::new(PivCard::new(
+            "mock-reader".to_owned(),
+            None,
+            SystemPinentry::default(),
+            ConnectionMode::Persistent,
+            None,
+        )))
     }
 
-    fn mock_openpgp_frontend() -> Arc<dyn SshBackend> {
-        Arc::new(super::backend::CachedSshBackend::new(
-            openpgp::OpenPgpSshFrontend::new(OpenPgpCard::new(
-                "mock-reader".to_owned(),
-                SystemPinentry::default(),
-                ConnectionMode::Persistent,
-                None,
-            )),
-        ))
+    fn mock_openpgp_applet() -> Arc<dyn SshBackend> {
+        Arc::new(super::backend::CachedSshBackend::new(OpenPgpCard::new(
+            "mock-reader".to_owned(),
+            SystemPinentry::default(),
+            ConnectionMode::Persistent,
+            None,
+        )))
     }
 
     #[test]
@@ -442,7 +438,7 @@ mod tests {
     #[tokio::test]
     async fn remove_all_identities_and_lock_disconnect_cleanly() {
         let mut agent = SshAgent::new(
-            vec![mock_piv_frontend(), mock_openpgp_frontend()],
+            vec![mock_piv_applet(), mock_openpgp_applet()],
             IdleTracker::new(),
             None,
         );

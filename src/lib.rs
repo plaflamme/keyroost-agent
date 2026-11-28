@@ -30,9 +30,7 @@ use crate::{
         ssh::{
             SshAgent,
             backend::{CachedSshBackend, SshBackend},
-            openpgp::OpenPgpSshFrontend,
-            piv::PivSshFrontend,
-            serve as serve_ssh,
+            openpgp as ssh_openpgp, piv as ssh_piv, serve as serve_ssh,
         },
     },
 };
@@ -230,7 +228,7 @@ pub fn parse_duration(s: &str) -> Result<Duration, String> {
 ///
 /// Returns an error if communicating with the PIV applet fails.
 pub fn probe_piv_identities(options: &PivOptions) -> Result<bool, std::io::Error> {
-    PivSshFrontend::probe_identities(&options.reader, options.slots.clone())
+    ssh_piv::probe_identities(&options.reader, options.slots.clone())
         .map_err(|err| std::io::Error::other(err.to_string()))
 }
 
@@ -240,7 +238,7 @@ pub fn probe_piv_identities(options: &PivOptions) -> Result<bool, std::io::Error
 ///
 /// Returns an error if communicating with the `OpenPGP` applet fails.
 pub fn probe_openpgp_identities(options: &OpenPgpOptions) -> Result<bool, std::io::Error> {
-    OpenPgpSshFrontend::probe_identities(&options.reader)
+    ssh_openpgp::probe_identities(&options.reader)
         .map_err(|err| std::io::Error::other(err.to_string()))
 }
 
@@ -488,12 +486,10 @@ pub async fn run_with_listeners(
     let ssh_agent = listeners.ssh.as_ref().map(|_| {
         let mut backends: Vec<Arc<dyn SshBackend>> = Vec::new();
         if let Some(piv) = piv_card {
-            backends.push(Arc::new(CachedSshBackend::new(PivSshFrontend::new(piv))));
+            backends.push(Arc::new(CachedSshBackend::new(piv)));
         }
         if let Some(openpgp) = openpgp_card.clone() {
-            backends.push(Arc::new(CachedSshBackend::new(OpenPgpSshFrontend::new(
-                openpgp,
-            ))));
+            backends.push(Arc::new(CachedSshBackend::new(openpgp)));
         }
         SshAgent::new(backends, idle_tracker.clone(), pin_cache.clone())
     });
