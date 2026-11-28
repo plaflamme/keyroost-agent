@@ -1771,7 +1771,7 @@ mod tests {
 
         let (status, _, term) = client.command("LEARN").await;
         assert_eq!(term, "OK");
-        assert!(status.is_empty());
+        assert_eq!(status, Vec::<String>::new());
 
         let (status, _, term) = client.command("LEARN --sendinfo --force").await;
         assert_eq!(term, "OK");
