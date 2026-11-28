@@ -340,8 +340,9 @@ pub async fn run_with_listener(
 ///
 /// # Errors
 ///
-/// Returns [`std::io::ErrorKind::InvalidInput`] if both `sockets.ssh` and `sockets.gpg` are `None`,
-/// or any I/O error raised while binding sockets or serving connections.
+/// Returns [`std::io::ErrorKind::InvalidInput`] if both `sockets.ssh` and `sockets.gpg` are `None`
+/// or if `sockets.gpg` is `Some` without `options.openpgp`, or any I/O error raised while binding
+/// sockets or serving connections.
 pub async fn run_protocols(
     sockets: ProtocolSockets,
     options: KeyroostAgentOptions,
@@ -350,6 +351,12 @@ pub async fn run_protocols(
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "at least one protocol socket (ssh or gpg) must be provided",
+        ));
+    }
+    if sockets.gpg.is_some() && options.openpgp.is_none() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "GPG protocol requires OpenPGP options",
         ));
     }
 
@@ -434,7 +441,8 @@ async fn run_with_idle_management(
 /// # Errors
 ///
 /// Returns [`std::io::ErrorKind::InvalidInput`] if both `listeners.ssh` and `listeners.gpg` are
-/// `None`, or any I/O error raised while serving connections.
+/// `None` or if `listeners.gpg` is `Some` without `options.openpgp`, or any I/O error raised while
+/// serving connections.
 pub async fn run_with_listeners(
     listeners: ProtocolListeners,
     options: KeyroostAgentOptions,
@@ -496,14 +504,22 @@ pub async fn run_with_listeners(
                 .and_then(|addr| addr.as_pathname().map(|p| p.to_string_lossy().into_owned()))
         })
     });
-    let gpg_agent = listeners.gpg.as_ref().map(|_| {
-        GpgAgent::new(
+    let gpg_agent = if listeners.gpg.is_some() {
+        let Some(openpgp_card) = openpgp_card else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "GPG protocol requires OpenPGP options",
+            ));
+        };
+        Some(GpgAgent::new(
             openpgp_card,
             idle_tracker.clone(),
             pin_provider,
             gpg_socket_name,
-        )
-    });
+        ))
+    } else {
+        None
+    };
 
     let active_timeout = if connection_mode == ConnectionMode::Persistent {
         idle_timeout.filter(|timeout| !timeout.is_zero())
@@ -524,8 +540,8 @@ pub async fn run_with_listeners(
 #[cfg(test)]
 mod tests {
     use super::{
-        ConnectionMode, KeyroostAgentOptions, ProtocolListeners, ProtocolSockets, parse_duration,
-        run_protocols, run_with_listener, run_with_listeners,
+        ConnectionMode, KeyroostAgentOptions, OpenPgpOptions, ProtocolListeners, ProtocolSockets,
+        parse_duration, run_protocols, run_with_listener, run_with_listeners,
     };
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
@@ -647,6 +663,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn run_protocols_and_run_with_listeners_reject_gpg_without_openpgp() {
+        let pid = std::process::id();
+        let gpg_path = std::env::temp_dir().join(format!("keyroost-agent-gpg-noop-{pid}.sock"));
+        let _ = std::fs::remove_file(&gpg_path);
+        let _gpg_cleanup = RemoveFileOnDrop(gpg_path.clone());
+
+        let err = run_protocols(
+            ProtocolSockets {
+                ssh: None,
+                gpg: Some(gpg_path.clone()),
+            },
+            KeyroostAgentOptions::default(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(
+            !gpg_path.exists(),
+            "run_protocols should validate options before binding sockets"
+        );
+
+        let gpg_listener = UnixListener::bind(&gpg_path).unwrap();
+        let err = run_with_listeners(
+            ProtocolListeners {
+                ssh: None,
+                gpg: Some(gpg_listener),
+                gpg_socket_name: None,
+            },
+            KeyroostAgentOptions::default(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[tokio::test]
     async fn run_with_listeners_serves_ssh_and_gpg_concurrently_with_shared_idle_timer() {
         let pid = std::process::id();
         let ssh_path = std::env::temp_dir().join(format!("keyroost-agent-dual-ssh-{pid}.sock"));
@@ -662,23 +714,8 @@ mod tests {
         let ssh_client_path = ssh_path.clone();
         let gpg_client_path = gpg_path.clone();
         let client_task = tokio::spawn(async move {
-            // At 50ms: SSH request resets the 120ms idle timer.
+            // At 50ms: GPG request resets the 120ms idle timer without touching PC/SC.
             tokio::time::sleep(Duration::from_millis(50)).await;
-            let ssh_stream = UnixStream::connect(&ssh_client_path).await.unwrap();
-            ssh_stream.writable().await.unwrap();
-            // SSH_AGENTC_REQUEST_IDENTITIES (length = 1, type = 11)
-            let req = [0_u8, 0, 0, 1, 11];
-            let written = ssh_stream.try_write(&req).unwrap();
-            assert_eq!(written, req.len());
-
-            ssh_stream.readable().await.unwrap();
-            let mut buf = [0_u8; 32];
-            let n = ssh_stream.try_read(&mut buf).unwrap();
-            assert!(n >= 5, "expected SSH agent identities answer");
-            drop(ssh_stream);
-
-            // At 110ms (60ms later): GPG request resets the same 120ms idle timer.
-            tokio::time::sleep(Duration::from_millis(60)).await;
             let gpg_stream = UnixStream::connect(&gpg_client_path).await.unwrap();
             let (read_half, mut write_half) = gpg_stream.into_split();
             let mut reader = BufReader::new(read_half);
@@ -713,6 +750,22 @@ mod tests {
             line.clear();
             reader.read_line(&mut line).await.unwrap();
             assert!(line.starts_with("OK"), "expected OK for BYE, got {line:?}");
+            drop(write_half);
+            drop(reader);
+
+            // At 110ms (60ms later): SSH request resets the same 120ms idle timer.
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            let ssh_stream = UnixStream::connect(&ssh_client_path).await.unwrap();
+            ssh_stream.writable().await.unwrap();
+            // SSH_AGENTC_REQUEST_IDENTITIES (length = 1, type = 11)
+            let req = [0_u8, 0, 0, 1, 11];
+            let written = ssh_stream.try_write(&req).unwrap();
+            assert_eq!(written, req.len());
+
+            ssh_stream.readable().await.unwrap();
+            let mut buf = [0_u8; 32];
+            let n = ssh_stream.try_read(&mut buf).unwrap();
+            assert!(n >= 5, "expected SSH agent response");
         });
 
         let start = Instant::now();
@@ -723,6 +776,7 @@ mod tests {
                 gpg_socket_name: Some(gpg_path.to_string_lossy().into_owned()),
             },
             KeyroostAgentOptions {
+                openpgp: Some(OpenPgpOptions::new("mock-reader")),
                 connection_mode: ConnectionMode::Persistent,
                 idle_timeout: Some(Duration::from_millis(120)),
                 exit_on_idle: true,

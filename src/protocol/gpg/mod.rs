@@ -120,7 +120,7 @@ pub(crate) use server::GPG_OPENPGP_SLOTS;
 
 #[derive(Clone)]
 pub(crate) struct GpgAgent {
-    openpgp: Option<OpenPgpCard>,
+    openpgp: OpenPgpCard,
     idle_tracker: IdleTracker,
     pin_provider: Arc<dyn PinProvider>,
     key_cache: GpgKeyCache,
@@ -129,7 +129,7 @@ pub(crate) struct GpgAgent {
 
 impl GpgAgent {
     pub(crate) fn new(
-        openpgp: Option<OpenPgpCard>,
+        openpgp: OpenPgpCard,
         idle_tracker: IdleTracker,
         pin_provider: Arc<dyn PinProvider>,
         socket_name: Option<String>,
@@ -144,9 +144,7 @@ impl GpgAgent {
     }
 
     pub(crate) async fn disconnect(&self) {
-        if let Some(openpgp) = &self.openpgp {
-            openpgp.disconnect().await;
-        }
+        self.openpgp.disconnect().await;
     }
 
     pub(crate) fn clear_pin_cache(&self) {

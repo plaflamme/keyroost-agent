@@ -70,12 +70,7 @@ where
     W: AsyncWrite + Unpin,
     C: GpgCardBackend,
 {
-    let Some(card) = &ctx.card else {
-        send_err(writer, GPG_ERR_NO_DATA, "No OpenPGP card configured").await?;
-        return Ok(None);
-    };
-
-    match card.card_status().await {
+    match ctx.card.card_status().await {
         Ok(status) => Ok(Some(status)),
         Err(err) => {
             let (code, msg) = map_card_error(&err);
@@ -180,11 +175,8 @@ where
     let Some(status) = fetch_status(ctx, writer).await? else {
         return Ok(());
     };
-    let Some(card) = &ctx.card else {
-        return send_err(writer, GPG_ERR_NO_DATA, "No OpenPGP card configured").await;
-    };
 
-    let keys = match card.list_keys(&GPG_OPENPGP_SLOTS).await {
+    let keys = match ctx.card.list_keys(&GPG_OPENPGP_SLOTS).await {
         Ok(keys) => keys,
         Err(err) => {
             let (code, msg) = map_card_error(&err);
@@ -244,11 +236,7 @@ where
         return send_err(writer, GPG_ERR_INV_DATA, "Invalid OpenPGP keyref").await;
     };
 
-    let Some(card) = &ctx.card else {
-        return send_err(writer, GPG_ERR_NO_DATA, "No OpenPGP card configured").await;
-    };
-
-    let keys = match card.list_keys(&[slot]).await {
+    let keys = match ctx.card.list_keys(&[slot]).await {
         Ok(keys) => keys,
         Err(err) => {
             let (code, msg) = map_card_error(&err);
@@ -833,9 +821,7 @@ mod tests {
         }
     }
 
-    async fn spawn_server(
-        card: Option<MockScdCard>,
-    ) -> (TestClient, tokio::task::JoinHandle<()>) {
+    async fn spawn_server(card: MockScdCard) -> (TestClient, tokio::task::JoinHandle<()>) {
         let (client_stream, server_stream) = tokio::io::duplex(65536);
         let handle = tokio::spawn(async move {
             let _ = serve_connection(
@@ -885,7 +871,7 @@ mod tests {
     #[tokio::test]
     async fn scd_serialno_returns_aid_and_validates_application() {
         let card = MockScdCard::new(default_status(), Vec::new());
-        let (mut client, handle) = spawn_server(Some(card)).await;
+        let (mut client, handle) = spawn_server(card).await;
 
         let (status, data, term) = client.command("SCD SERIALNO").await;
         assert_eq!(term, "OK");
@@ -911,21 +897,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn scd_serialno_without_card_returns_no_data() {
-        let (mut client, handle) = spawn_server(None).await;
-
-        let (_, _, term) = client.command("SCD SERIALNO").await;
-        assert!(term.starts_with(&err_prefix(GPG_ERR_NO_DATA)));
-
-        let (_, _, term) = client.command("BYE").await;
-        assert!(term.starts_with("OK"));
-        handle.await.unwrap();
-    }
-
-    #[tokio::test]
     async fn scd_getinfo_supports_version_reader_list_and_app_list() {
         let card = MockScdCard::new(default_status(), Vec::new());
-        let (mut client, handle) = spawn_server(Some(card)).await;
+        let (mut client, handle) = spawn_server(card).await;
 
         let (_, data, term) = client.command("SCD GETINFO version").await;
         assert_eq!(term, "OK");
@@ -952,7 +926,7 @@ mod tests {
         let (sig_key, sig_kg) = ed25519_key_info(KeyCrt::Sign);
         let (dec_key, dec_kg) = cv25519_key_info(KeyCrt::Decrypt);
         let card = MockScdCard::new(default_status(), vec![sig_key, dec_key]);
-        let (mut client, handle) = spawn_server(Some(card)).await;
+        let (mut client, handle) = spawn_server(card).await;
 
         let (status, data, term) = client.command("SCD LEARN --force").await;
         assert_eq!(term, "OK");
@@ -995,7 +969,7 @@ mod tests {
         let (cv_key, _) = cv25519_key_info(KeyCrt::Decrypt);
         let (ed_key, _) = ed25519_key_info(KeyCrt::Auth);
         let card = MockScdCard::new(default_status(), vec![rsa_key, cv_key, ed_key]);
-        let (mut client, handle) = spawn_server(Some(card)).await;
+        let (mut client, handle) = spawn_server(card).await;
 
         // RSA (MSB 0xA5 gets leading 0x00 in STD MPI form)
         let (_, data, term) = client.command("SCD READKEY OPENPGP.1").await;
@@ -1082,7 +1056,7 @@ mod tests {
     async fn scd_readkey_returns_canonical_sexp_for_ecdsa_and_handles_empty_slot() {
         let (ecdsa_key, _) = ecdsa_p256_key_info(KeyCrt::Sign);
         let card = MockScdCard::new(default_status(), vec![ecdsa_key]);
-        let (mut client, handle) = spawn_server(Some(card)).await;
+        let (mut client, handle) = spawn_server(card).await;
 
         let (_, data, term) = client.command("SCD READKEY OPENPGP.1").await;
         assert_eq!(term, "OK");
@@ -1116,7 +1090,7 @@ mod tests {
     #[tokio::test]
     async fn scd_getattr_supports_status_attributes_and_handles_missing() {
         let card = MockScdCard::new(default_status(), Vec::new());
-        let (mut client, handle) = spawn_server(Some(card)).await;
+        let (mut client, handle) = spawn_server(card).await;
 
         let (status, _, term) = client.command("SCD GETATTR KEY-FPR").await;
         assert_eq!(term, "OK");
@@ -1176,7 +1150,7 @@ mod tests {
         let mut status_no_cnt = default_status();
         status_no_cnt.signature_count = None;
         let card2 = MockScdCard::new(status_no_cnt, Vec::new());
-        let (mut client2, handle2) = spawn_server(Some(card2)).await;
+        let (mut client2, handle2) = spawn_server(card2).await;
 
         let (_, _, term) = client2.command("SCD GETATTR SIG-COUNTER").await;
         assert!(term.starts_with(&err_prefix(GPG_ERR_NO_DATA)));
@@ -1189,7 +1163,7 @@ mod tests {
     #[tokio::test]
     async fn scd_rejects_mutating_commands_and_allows_nop_restart_bye() {
         let card = MockScdCard::new(default_status(), Vec::new());
-        let (mut client, handle) = spawn_server(Some(card)).await;
+        let (mut client, handle) = spawn_server(card).await;
 
         for cmd in ["SCD NOP", "SCD RESTART", "SCD BYE"] {
             let (_, _, term) = client.command(cmd).await;

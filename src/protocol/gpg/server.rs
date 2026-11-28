@@ -149,7 +149,7 @@ impl ConnectionState {
 }
 
 pub(super) struct ServerContext<C> {
-    pub(super) card: Option<C>,
+    pub(super) card: C,
     pub(super) idle_tracker: IdleTracker,
     pub(super) pin_provider: Arc<dyn PinProvider>,
     pub(super) key_cache: GpgKeyCache,
@@ -171,7 +171,7 @@ enum InquireOutcome {
 
 pub(crate) async fn serve_connection<S, C>(
     stream: S,
-    card: Option<C>,
+    card: C,
     idle_tracker: IdleTracker,
     pin_provider: Arc<dyn PinProvider>,
     key_cache: GpgKeyCache,
@@ -269,9 +269,7 @@ where
         }
         "CLEAR_PASSPHRASE" | "RELOADAGENT" => {
             debug!(command = %cmd, "clearing GPG agent caches and disconnecting card");
-            if let Some(card) = &ctx.card {
-                card.disconnect().await;
-            }
+            ctx.card.disconnect().await;
             ctx.pin_provider.clear_cache();
             ctx.key_cache.clear();
             write_line(writer, "OK").await?;
@@ -669,11 +667,6 @@ where
         }
     };
 
-    let Some(card) = &ctx.card else {
-        send_err(writer, GPG_ERR_NO_SECKEY, "No secret key").await?;
-        return Ok(true);
-    };
-
     let (cached, from_cache) = match lookup_or_scan_key(ctx, keygrip).await {
         Ok(Some(found)) => found,
         Ok(None) => {
@@ -691,7 +684,7 @@ where
     let prompt_env = state.pinentry_env_opt();
 
     let (attrs, outcome) = match execute_sign(
-        card,
+        &ctx.card,
         ctx,
         keygrip,
         &cached,
@@ -884,11 +877,6 @@ where
         }
     };
 
-    let Some(card) = &ctx.card else {
-        send_err(writer, GPG_ERR_NO_SECKEY, "No secret key").await?;
-        return Ok(true);
-    };
-
     let (cached, from_cache) = match lookup_or_scan_key(ctx, keygrip).await {
         Ok(Some(found)) => found,
         Ok(None) => {
@@ -906,7 +894,7 @@ where
     let prompt_env = state.pinentry_env_opt();
 
     let (attrs, outcome) = match execute_decrypt(
-        card,
+        &ctx.card,
         ctx,
         keygrip,
         &cached,
@@ -1067,12 +1055,7 @@ async fn lookup_or_scan_key<C: GpgCardBackend>(
 async fn scan_keys<C: GpgCardBackend>(
     ctx: &ServerContext<C>,
 ) -> Result<Vec<(Keygrip, GpgCachedKey)>, crate::Error> {
-    let Some(card) = &ctx.card else {
-        ctx.key_cache.clear();
-        return Ok(Vec::new());
-    };
-
-    let raw_keys = card.list_keys(&GPG_OPENPGP_SLOTS).await?;
+    let raw_keys = ctx.card.list_keys(&GPG_OPENPGP_SLOTS).await?;
     let mut entries = Vec::with_capacity(raw_keys.len());
     for info in raw_keys {
         match compute_keygrip(info.attrs, &info.public_key) {
@@ -1652,7 +1635,7 @@ mod tests {
     }
 
     async fn spawn_server(
-        card: Option<MockCard>,
+        card: MockCard,
         idle_tracker: IdleTracker,
         pin_provider: Option<Arc<dyn PinProvider>>,
         key_cache: GpgKeyCache,
@@ -1685,7 +1668,7 @@ mod tests {
     #[tokio::test]
     async fn session_commands_getinfo_option_and_comments() {
         let (mut client, handle) = spawn_server(
-            None,
+            MockCard::new(vec![]),
             IdleTracker::new(),
             None,
             GpgKeyCache::new(),
@@ -1749,7 +1732,7 @@ mod tests {
         let card = MockCard::new(vec![sig_info, dec_info]);
 
         let (mut client, handle) = spawn_server(
-            Some(card),
+            card,
             IdleTracker::new(),
             None,
             GpgKeyCache::new(),
@@ -1795,7 +1778,7 @@ mod tests {
         let card = MockCard::new(vec![sig_info, dec_info, auth_info]);
 
         let (mut client, handle) = spawn_server(
-            Some(card),
+            card,
             IdleTracker::new(),
             None,
             GpgKeyCache::new(),
@@ -1859,7 +1842,7 @@ mod tests {
         card.push_sign(Ok(CardOperationOutcome::Completed(ed_raw)));
 
         let (mut client, handle) = spawn_server(
-            Some(card.clone()),
+            card.clone(),
             IdleTracker::new(),
             None,
             GpgKeyCache::new(),
@@ -1954,7 +1937,7 @@ mod tests {
         card.push_ecdh_decrypt(Ok(CardOperationOutcome::Completed(vec![0x77; 32])));
 
         let (mut client, handle) = spawn_server(
-            Some(card.clone()),
+            card.clone(),
             IdleTracker::new(),
             None,
             GpgKeyCache::new(),
@@ -2010,7 +1993,7 @@ mod tests {
         card.push_ecdh_decrypt(Ok(CardOperationOutcome::Completed(vec![0xAB; 32])));
 
         let (mut client, handle) = spawn_server(
-            Some(card.clone()),
+            card.clone(),
             IdleTracker::new(),
             None,
             GpgKeyCache::new(),
@@ -2066,7 +2049,7 @@ mod tests {
         );
 
         let (mut client, handle) = spawn_server(
-            Some(card.clone()),
+            card.clone(),
             IdleTracker::new(),
             Some(Arc::clone(&pin_provider) as Arc<dyn PinProvider>),
             key_cache.clone(),
@@ -2117,7 +2100,7 @@ mod tests {
         )));
 
         let (mut client, handle) = spawn_server(
-            Some(card),
+            card,
             IdleTracker::new(),
             None,
             GpgKeyCache::new(),
@@ -2176,7 +2159,7 @@ mod tests {
         card.push_sign(Ok(CardOperationOutcome::Completed(vec![0x99; 64])));
 
         let (mut client, handle) = spawn_server(
-            Some(card.clone()),
+            card.clone(),
             IdleTracker::new(),
             None,
             key_cache.clone(),
@@ -2219,7 +2202,14 @@ mod tests {
         });
 
         let (mut client, handle) =
-            spawn_server(None, tracker, None, GpgKeyCache::new(), None).await;
+            spawn_server(
+                MockCard::new(vec![]),
+                tracker,
+                None,
+                GpgKeyCache::new(),
+                None,
+            )
+            .await;
 
         // Yield to ensure watcher is waiting
         tokio::task::yield_now().await;
@@ -2242,7 +2232,7 @@ mod tests {
         card.push_sign(Ok(CardOperationOutcome::Completed(vec![0x55; 64])));
 
         let (mut client, handle) = spawn_server(
-            Some(card.clone()),
+            card.clone(),
             IdleTracker::new(),
             None,
             GpgKeyCache::new(),
