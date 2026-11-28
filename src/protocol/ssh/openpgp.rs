@@ -14,14 +14,11 @@ use crate::{
         CardOperationOutcome,
         openpgp::{OpenPgpCard, OpenPgpKeyInfo},
     },
-    protocol::ssh::{
-        backend::SshBackend,
-        cache::{IdentityCache, SignOutcome},
-    },
+    protocol::ssh::backend::SshApplet,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct OpenPgpCachedIdentity {
+pub(crate) struct OpenPgpCachedIdentity {
     slot: KeyCrt,
     attrs: AlgorithmAttributes,
     serial: Option<u128>,
@@ -42,15 +39,11 @@ const SHA512_DIGEST_INFO_PREFIX: &[u8] = &[
 #[derive(Clone)]
 pub(crate) struct OpenPgpSshFrontend {
     card: OpenPgpCard,
-    cache: IdentityCache<OpenPgpCachedIdentity>,
 }
 
 impl OpenPgpSshFrontend {
     pub(crate) fn new(card: OpenPgpCard) -> Self {
-        Self {
-            card,
-            cache: IdentityCache::new(),
-        }
+        Self { card }
     }
 
     pub(crate) fn probe_identities(reader: &str) -> Result<bool, crate::Error> {
@@ -60,96 +53,51 @@ impl OpenPgpSshFrontend {
 }
 
 #[ssh_agent_lib::async_trait]
-impl SshBackend for OpenPgpSshFrontend {
+impl SshApplet for OpenPgpSshFrontend {
+    type Meta = OpenPgpCachedIdentity;
+
+    fn name(&self) -> &'static str {
+        "OpenPGP"
+    }
+
     async fn disconnect(&self) {
         self.card.disconnect().await;
     }
 
-    fn clear_cache(&self) {
-        self.cache.clear();
-    }
-
-    fn has_cached_identity(&self, credential: &PublicCredential) -> bool {
-        self.cache.get(credential).is_some()
-    }
-
-    async fn request_identities(&self) -> Result<Vec<Identity>, crate::Error> {
-        let keys = self.card.list_keys(&SSH_OPENPGP_SLOTS).await?;
-        let discovered = keys_to_identities(keys);
-        self.cache.replace(
-            discovered
-                .iter()
-                .map(|(id, meta)| (id.credential.clone(), *meta)),
-        );
-        Ok(discovered.into_iter().map(|(id, _)| id).collect())
-    }
-
-    async fn sign(
+    async fn list_identities(
         &self,
-        credential: &PublicCredential,
+        _refresh: bool,
+    ) -> Result<Vec<(Identity, Self::Meta)>, crate::Error> {
+        let keys = self.card.list_keys(&SSH_OPENPGP_SLOTS).await?;
+        Ok(keys_to_identities(keys))
+    }
+
+    async fn sign_with_meta(
+        &self,
+        meta: &Self::Meta,
+        check_serial: bool,
         data: &[u8],
         rsa_sig_hash: Option<HashAlg>,
-    ) -> Result<SignOutcome, crate::Error> {
-        if let Some(cached) = self.cache.get(credential) {
-            let prepared = prepare_sign_input(cached.attrs, data, rsa_sig_hash)?;
-            match self
-                .card
-                .sign_raw(cached.slot, cached.serial, &prepared, None, None)
-                .await
-            {
-                Ok(CardOperationOutcome::Completed(raw_sig)) => {
-                    let signature = encode_signature(cached.attrs, &raw_sig, rsa_sig_hash)?;
-                    return Ok(SignOutcome::Signed(signature));
-                }
-                Ok(CardOperationOutcome::UserCancelled) => {
-                    return Ok(SignOutcome::UserCancelled);
-                }
-                Ok(CardOperationOutcome::NotFound) => {
-                    tracing::debug!(
-                        slot = ?cached.slot,
-                        "cached OpenPGP slot sign reported stale card/slot; re-scanning"
-                    );
-                }
-                Err(err) if err.is_transport_error() => {
-                    tracing::debug!(
-                        "cached OpenPGP sign hit transport error, retrying with fresh scan: {err}"
-                    );
-                }
-                Err(err) => return Err(err),
-            }
-        }
-
-        let keys = self.card.list_keys(&SSH_OPENPGP_SLOTS).await?;
-        let identities = keys_to_identities(keys);
-        self.cache.replace(
-            identities
-                .iter()
-                .map(|(id, meta)| (id.credential.clone(), *meta)),
-        );
-
-        let matched = identities
-            .into_iter()
-            .find(|(id, _)| &id.credential == credential);
-
-        let Some((_, meta)) = matched else {
-            tracing::debug!("no matching OpenPGP identity for requested public key");
-            return Ok(SignOutcome::NotFound);
-        };
-
+    ) -> Result<CardOperationOutcome<Signature>, crate::Error> {
         let prepared = prepare_sign_input(meta.attrs, data, rsa_sig_hash)?;
-        let outcome = match self
+        match self
             .card
-            .sign_raw(meta.slot, None, &prepared, None, None)
+            .sign_raw(
+                meta.slot,
+                check_serial.then_some(meta.serial).flatten(),
+                &prepared,
+                None,
+                None,
+            )
             .await?
         {
             CardOperationOutcome::Completed(raw_sig) => {
-                SignOutcome::Signed(encode_signature(meta.attrs, &raw_sig, rsa_sig_hash)?)
+                let signature = encode_signature(meta.attrs, &raw_sig, rsa_sig_hash)?;
+                Ok(CardOperationOutcome::Completed(signature))
             }
-            CardOperationOutcome::UserCancelled => SignOutcome::UserCancelled,
-            CardOperationOutcome::NotFound => SignOutcome::NotFound,
-        };
-
-        Ok(outcome)
+            CardOperationOutcome::UserCancelled => Ok(CardOperationOutcome::UserCancelled),
+            CardOperationOutcome::NotFound => Ok(CardOperationOutcome::NotFound),
+        }
     }
 }
 

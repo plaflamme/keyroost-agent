@@ -17,14 +17,11 @@ use crate::{
         CardOperationOutcome,
         piv::{PivCard, PivKeyInfo},
     },
-    protocol::ssh::{
-        backend::SshBackend,
-        cache::{IdentityCache, SignOutcome},
-    },
+    protocol::ssh::backend::SshApplet,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PivCachedIdentity {
+pub(crate) struct PivCachedIdentity {
     slot: Slot,
     key_alg: KeyAlg,
     serial: Option<u128>,
@@ -33,15 +30,11 @@ struct PivCachedIdentity {
 #[derive(Clone)]
 pub(crate) struct PivSshFrontend {
     card: PivCard,
-    cache: IdentityCache<PivCachedIdentity>,
 }
 
 impl PivSshFrontend {
     pub(crate) fn new(card: PivCard) -> Self {
-        Self {
-            card,
-            cache: IdentityCache::new(),
-        }
+        Self { card }
     }
 
     pub(crate) fn probe_identities(
@@ -54,108 +47,58 @@ impl PivSshFrontend {
 }
 
 #[ssh_agent_lib::async_trait]
-impl SshBackend for PivSshFrontend {
+impl SshApplet for PivSshFrontend {
+    type Meta = PivCachedIdentity;
+
+    fn name(&self) -> &'static str {
+        "PIV"
+    }
+
     async fn disconnect(&self) {
         self.card.disconnect().await;
     }
 
-    fn clear_cache(&self) {
-        self.cache.clear();
-    }
-
-    fn has_cached_identity(&self, credential: &PublicCredential) -> bool {
-        self.cache.get(credential).is_some()
-    }
-
-    async fn request_identities(&self) -> Result<Vec<Identity>, crate::Error> {
-        let keys = self.card.list_keys().await?;
-        let discovered = keys_to_identities(keys);
-        self.cache.replace(
-            discovered
-                .iter()
-                .map(|(id, meta)| (id.credential.clone(), *meta)),
-        );
-        Ok(discovered.into_iter().map(|(id, _)| id).collect())
-    }
-
-    async fn sign(
+    async fn list_identities(
         &self,
-        credential: &PublicCredential,
+        refresh: bool,
+    ) -> Result<Vec<(Identity, Self::Meta)>, crate::Error> {
+        let keys = if refresh {
+            self.card.refresh_and_list_keys().await?
+        } else {
+            self.card.list_keys().await?
+        };
+        Ok(keys_to_identities(keys))
+    }
+
+    async fn sign_with_meta(
+        &self,
+        meta: &Self::Meta,
+        check_serial: bool,
         data: &[u8],
         rsa_sig_hash: Option<HashAlg>,
-    ) -> Result<SignOutcome, crate::Error> {
-        if let Some(cached) = self.cache.get(credential) {
-            let Some(prepared) = prepare_sign_input(cached.key_alg, data)? else {
-                return Ok(SignOutcome::NotFound);
-            };
-            match self
-                .card
-                .sign_raw(
-                    cached.slot,
-                    cached.key_alg,
-                    cached.serial,
-                    &prepared,
-                    None,
-                    None,
-                )
-                .await
-            {
-                Ok(CardOperationOutcome::Completed(raw_sig)) => {
-                    let signature = encode_signature(cached.key_alg, &raw_sig, rsa_sig_hash)?;
-                    return Ok(SignOutcome::Signed(signature));
-                }
-                Ok(CardOperationOutcome::UserCancelled) => {
-                    return Ok(SignOutcome::UserCancelled);
-                }
-                Ok(CardOperationOutcome::NotFound) => {
-                    tracing::debug!(
-                        slot = ?cached.slot,
-                        "cached PIV slot sign reported stale card/slot; re-scanning"
-                    );
-                }
-                Err(err) if err.is_transport_error() => {
-                    tracing::debug!(
-                        "cached PIV sign hit transport error, retrying with fresh scan: {err}"
-                    );
-                }
-                Err(err) => return Err(err),
-            }
-        }
-
-        let keys = self.card.refresh_and_list_keys().await?;
-        let identities = keys_to_identities(keys);
-        self.cache.replace(
-            identities
-                .iter()
-                .map(|(id, meta)| (id.credential.clone(), *meta)),
-        );
-
-        let matched = identities
-            .into_iter()
-            .find(|(id, _)| &id.credential == credential);
-
-        let Some((_, meta)) = matched else {
-            tracing::debug!("no matching PIV identity for requested public key");
-            return Ok(SignOutcome::NotFound);
-        };
-
+    ) -> Result<CardOperationOutcome<Signature>, crate::Error> {
         let Some(prepared) = prepare_sign_input(meta.key_alg, data)? else {
-            return Ok(SignOutcome::NotFound);
+            return Ok(CardOperationOutcome::NotFound);
         };
-
-        let outcome = match self
+        match self
             .card
-            .sign_raw(meta.slot, meta.key_alg, None, &prepared, None, None)
+            .sign_raw(
+                meta.slot,
+                meta.key_alg,
+                check_serial.then_some(meta.serial).flatten(),
+                &prepared,
+                None,
+                None,
+            )
             .await?
         {
             CardOperationOutcome::Completed(raw_sig) => {
-                SignOutcome::Signed(encode_signature(meta.key_alg, &raw_sig, rsa_sig_hash)?)
+                let signature = encode_signature(meta.key_alg, &raw_sig, rsa_sig_hash)?;
+                Ok(CardOperationOutcome::Completed(signature))
             }
-            CardOperationOutcome::UserCancelled => SignOutcome::UserCancelled,
-            CardOperationOutcome::NotFound => SignOutcome::NotFound,
-        };
-
-        Ok(outcome)
+            CardOperationOutcome::UserCancelled => Ok(CardOperationOutcome::UserCancelled),
+            CardOperationOutcome::NotFound => Ok(CardOperationOutcome::NotFound),
+        }
     }
 }
 

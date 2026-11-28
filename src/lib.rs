@@ -28,7 +28,10 @@ use crate::{
     protocol::{
         gpg::{GPG_OPENPGP_SLOTS, GpgAgent, serve as serve_gpg},
         ssh::{
-            SshAgent, backend::SshBackend, openpgp::OpenPgpSshFrontend, piv::PivSshFrontend,
+            SshAgent,
+            backend::{CachedSshBackend, SshBackend},
+            openpgp::OpenPgpSshFrontend,
+            piv::PivSshFrontend,
             serve as serve_ssh,
         },
     },
@@ -485,10 +488,12 @@ pub async fn run_with_listeners(
     let ssh_agent = listeners.ssh.as_ref().map(|_| {
         let mut backends: Vec<Arc<dyn SshBackend>> = Vec::new();
         if let Some(piv) = piv_card {
-            backends.push(Arc::new(PivSshFrontend::new(piv)));
+            backends.push(Arc::new(CachedSshBackend::new(PivSshFrontend::new(piv))));
         }
         if let Some(openpgp) = openpgp_card.clone() {
-            backends.push(Arc::new(OpenPgpSshFrontend::new(openpgp)));
+            backends.push(Arc::new(CachedSshBackend::new(OpenPgpSshFrontend::new(
+                openpgp,
+            ))));
         }
         SshAgent::new(backends, idle_tracker.clone(), pin_cache.clone())
     });

@@ -292,22 +292,26 @@ mod tests {
     }
 
     fn mock_piv_frontend() -> Arc<dyn SshBackend> {
-        Arc::new(piv::PivSshFrontend::new(PivCard::new(
-            "mock-reader".to_owned(),
-            None,
-            SystemPinentry::default(),
-            ConnectionMode::Persistent,
-            None,
-        )))
+        Arc::new(super::backend::CachedSshBackend::new(
+            piv::PivSshFrontend::new(PivCard::new(
+                "mock-reader".to_owned(),
+                None,
+                SystemPinentry::default(),
+                ConnectionMode::Persistent,
+                None,
+            )),
+        ))
     }
 
     fn mock_openpgp_frontend() -> Arc<dyn SshBackend> {
-        Arc::new(openpgp::OpenPgpSshFrontend::new(OpenPgpCard::new(
-            "mock-reader".to_owned(),
-            SystemPinentry::default(),
-            ConnectionMode::Persistent,
-            None,
-        )))
+        Arc::new(super::backend::CachedSshBackend::new(
+            openpgp::OpenPgpSshFrontend::new(OpenPgpCard::new(
+                "mock-reader".to_owned(),
+                SystemPinentry::default(),
+                ConnectionMode::Persistent,
+                None,
+            )),
+        ))
     }
 
     #[test]

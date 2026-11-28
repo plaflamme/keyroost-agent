@@ -12,6 +12,8 @@ pub(crate) enum Error {
     SshKey(ssh_key::Error),
     Signature(signature::Error),
     Other(Box<dyn std::error::Error + Send + Sync + 'static>),
+    #[cfg(test)]
+    MockTransport,
 }
 
 impl Error {
@@ -20,6 +22,10 @@ impl Error {
     /// any persistent card session should be torn down and reopened on the next
     /// request.
     pub(crate) fn is_transport_error(&self) -> bool {
+        #[cfg(test)]
+        if matches!(self, Self::MockTransport) {
+            return true;
+        }
         let Self::Other(inner) = self else {
             return false;
         };
@@ -37,6 +43,8 @@ impl Display for Error {
             Self::SshKey(error) => write!(f, "{error}"),
             Self::Signature(error) => write!(f, "{error}"),
             Self::Other(other) => write!(f, "{other}"),
+            #[cfg(test)]
+            Self::MockTransport => write!(f, "mock transport error"),
         }
     }
 }
@@ -96,6 +104,10 @@ impl From<Error> for ssh_agent_lib::error::AgentError {
                 ssh_agent_lib::error::AgentError::Proto(ProtoError::SshSignature(error))
             }
             Error::Other(error) => ssh_agent_lib::error::AgentError::Other(error),
+            #[cfg(test)]
+            Error::MockTransport => {
+                ssh_agent_lib::error::AgentError::Other("mock transport error".into())
+            }
         }
     }
 }
