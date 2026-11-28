@@ -15,7 +15,7 @@ use tracing::{debug, trace};
 
 use crate::{
     idle::IdleTracker,
-    pin_cache::PinCache,
+    pinentry::PinProvider,
     protocol::ssh::{backend::SshBackend, cache::SignOutcome},
 };
 
@@ -23,19 +23,19 @@ use crate::{
 pub(crate) struct SshAgent {
     backends: Arc<[Arc<dyn SshBackend>]>,
     idle_tracker: IdleTracker,
-    pin_cache: Option<PinCache>,
+    pin_provider: Arc<dyn PinProvider>,
 }
 
 impl SshAgent {
     pub(crate) fn new(
         backends: Vec<Arc<dyn SshBackend>>,
         idle_tracker: IdleTracker,
-        pin_cache: Option<PinCache>,
+        pin_provider: Arc<dyn PinProvider>,
     ) -> Self {
         Self {
             backends: backends.into(),
             idle_tracker,
-            pin_cache,
+            pin_provider,
         }
     }
 
@@ -46,9 +46,7 @@ impl SshAgent {
     }
 
     pub(crate) fn clear_pin_cache(&self) {
-        if let Some(pin_cache) = &self.pin_cache {
-            pin_cache.clear();
-        }
+        self.pin_provider.clear_cache();
     }
 
     pub(crate) fn clear_identity_cache(&self) {
@@ -170,8 +168,8 @@ mod tests {
         ConnectionMode,
         card::{openpgp::OpenPgpCard, piv::PivCard},
         idle::IdleTracker,
-        pin_cache::PinCache,
-        pinentry::{Applet, SystemPinentry},
+        pin_cache::MemoryCachedPinProvider,
+        pinentry::{Applet, DirectPinProvider, PinProvider, SystemPinentry},
     };
     use ssh_agent_lib::{
         agent::Session,
@@ -291,22 +289,24 @@ mod tests {
         Signature::new(Algorithm::Ed25519, vec![byte; 64]).unwrap()
     }
 
+    fn default_pin_provider() -> Arc<dyn PinProvider> {
+        Arc::new(DirectPinProvider::new(SystemPinentry::default()))
+    }
+
     fn mock_piv_applet() -> Arc<dyn SshBackend> {
         Arc::new(super::backend::CachedSshBackend::new(PivCard::new(
             "mock-reader".to_owned(),
             None,
-            SystemPinentry::default(),
+            default_pin_provider(),
             ConnectionMode::Persistent,
-            None,
         )))
     }
 
     fn mock_openpgp_applet() -> Arc<dyn SshBackend> {
         Arc::new(super::backend::CachedSshBackend::new(OpenPgpCard::new(
             "mock-reader".to_owned(),
-            SystemPinentry::default(),
+            default_pin_provider(),
             ConnectionMode::Persistent,
-            None,
         )))
     }
 
@@ -329,7 +329,11 @@ mod tests {
                 .with_identities(vec![test_identity(3, "c")]),
         );
 
-        let mut agent = SshAgent::new(vec![first, second], IdleTracker::new(), None);
+        let mut agent = SshAgent::new(
+            vec![first, second],
+            IdleTracker::new(),
+            default_pin_provider(),
+        );
         let identities = agent.request_identities().await.unwrap();
 
         let comments: Vec<&str> = identities.iter().map(|id| id.comment.as_str()).collect();
@@ -356,7 +360,11 @@ mod tests {
             .with_cached(vec![cred.clone()]),
         );
 
-        let mut agent = SshAgent::new(vec![first, second], IdleTracker::new(), None);
+        let mut agent = SshAgent::new(
+            vec![first, second],
+            IdleTracker::new(),
+            default_pin_provider(),
+        );
         let sig = agent
             .sign(SignRequest {
                 credential: cred,
@@ -391,7 +399,11 @@ mod tests {
             Arc::clone(&calls),
         ));
 
-        let mut agent = SshAgent::new(vec![first, second, third], IdleTracker::new(), None);
+        let mut agent = SshAgent::new(
+            vec![first, second, third],
+            IdleTracker::new(),
+            default_pin_provider(),
+        );
         let sig = agent
             .sign(SignRequest {
                 credential: cred,
@@ -421,7 +433,11 @@ mod tests {
             Arc::clone(&calls),
         ));
 
-        let mut agent = SshAgent::new(vec![first, second], IdleTracker::new(), None);
+        let mut agent = SshAgent::new(
+            vec![first, second],
+            IdleTracker::new(),
+            default_pin_provider(),
+        );
         let err = agent
             .sign(SignRequest {
                 credential: cred,
@@ -440,7 +456,7 @@ mod tests {
         let mut agent = SshAgent::new(
             vec![mock_piv_applet(), mock_openpgp_applet()],
             IdleTracker::new(),
-            None,
+            default_pin_provider(),
         );
 
         agent.remove_all_identities().await.unwrap();
@@ -449,13 +465,17 @@ mod tests {
 
     #[tokio::test]
     async fn remove_all_identities_disconnects_and_clears_all_caches() {
-        let cache = PinCache::new(Duration::from_secs(60), None);
-        cache.insert(
+        let pin_provider = Arc::new(MemoryCachedPinProvider::new(
+            SystemPinentry::default(),
+            Duration::from_secs(60),
+            None,
+        ));
+        pin_provider.seed_pin(
             Applet::Piv,
             Some(1),
             SecretBox::from(Box::<str>::from("123456")),
         );
-        cache.insert(
+        pin_provider.seed_pin(
             Applet::OpenPgp,
             Some(2),
             SecretBox::from(Box::<str>::from("654321")),
@@ -479,7 +499,7 @@ mod tests {
                 Arc::clone(&second) as Arc<dyn SshBackend>,
             ],
             IdleTracker::new(),
-            Some(cache.clone()),
+            Arc::clone(&pin_provider) as Arc<dyn PinProvider>,
         );
         let cloned_agent = agent.clone();
         assert!(cloned_agent.backends[0].has_cached_identity(&cred_a));
@@ -487,8 +507,8 @@ mod tests {
 
         agent.remove_all_identities().await.unwrap();
 
-        assert!(cache.get(Applet::Piv, Some(1)).is_none());
-        assert!(cache.get(Applet::OpenPgp, Some(2)).is_none());
+        assert!(pin_provider.cached_pin(Applet::Piv, Some(1)).is_none());
+        assert!(pin_provider.cached_pin(Applet::OpenPgp, Some(2)).is_none());
         assert_eq!(first.disconnect_count(), 1);
         assert_eq!(second.disconnect_count(), 1);
         assert_eq!(first.clear_cache_count(), 1);
@@ -501,8 +521,12 @@ mod tests {
 
     #[tokio::test]
     async fn lock_disconnects_and_clears_all_caches() {
-        let cache = PinCache::new(Duration::from_secs(60), None);
-        cache.insert(
+        let pin_provider = Arc::new(MemoryCachedPinProvider::new(
+            SystemPinentry::default(),
+            Duration::from_secs(60),
+            None,
+        ));
+        pin_provider.seed_pin(
             Applet::Piv,
             Some(1),
             SecretBox::from(Box::<str>::from("123456")),
@@ -526,12 +550,12 @@ mod tests {
                 Arc::clone(&second) as Arc<dyn SshBackend>,
             ],
             IdleTracker::new(),
-            Some(cache.clone()),
+            Arc::clone(&pin_provider) as Arc<dyn PinProvider>,
         );
 
         agent.lock("passphrase".to_owned()).await.unwrap();
 
-        assert!(cache.get(Applet::Piv, Some(1)).is_none());
+        assert!(pin_provider.cached_pin(Applet::Piv, Some(1)).is_none());
         assert_eq!(first.disconnect_count(), 1);
         assert_eq!(second.disconnect_count(), 1);
         assert_eq!(first.clear_cache_count(), 1);
@@ -542,7 +566,7 @@ mod tests {
 
     #[tokio::test]
     async fn extension_returns_unsupported_command() {
-        let mut agent = SshAgent::new(Vec::new(), IdleTracker::new(), None);
+        let mut agent = SshAgent::new(Vec::new(), IdleTracker::new(), default_pin_provider());
 
         let err = agent
             .extension(Extension {

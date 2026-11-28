@@ -591,7 +591,7 @@ mod tests {
             openpgp::{OpenPgpCardStatus, OpenPgpKeyInfo},
         },
         idle::IdleTracker,
-        pinentry::PinentryEnv,
+        pinentry::{DirectPinProvider, PinentryEnv, SystemPinentry},
         protocol::gpg::{
             GpgCardBackend,
             cache::GpgKeyCache,
@@ -842,7 +842,7 @@ mod tests {
                 server_stream,
                 card,
                 IdleTracker::new(),
-                None,
+                Arc::new(DirectPinProvider::new(SystemPinentry::default())),
                 GpgKeyCache::new(),
                 None,
             )

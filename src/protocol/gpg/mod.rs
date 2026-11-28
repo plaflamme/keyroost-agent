@@ -4,7 +4,7 @@ pub(crate) mod scd;
 pub(crate) mod server;
 pub(crate) mod sexp;
 
-use std::future::Future;
+use std::{future::Future, sync::Arc};
 
 use keyroost_openpgp::KeyCrt;
 use tokio::net::UnixListener;
@@ -16,8 +16,7 @@ use crate::{
         openpgp::{OpenPgpCard, OpenPgpCardStatus, OpenPgpKeyInfo},
     },
     idle::IdleTracker,
-    pin_cache::PinCache,
-    pinentry::PinentryEnv,
+    pinentry::{PinProvider, PinentryEnv},
     protocol::gpg::cache::GpgKeyCache,
 };
 
@@ -123,7 +122,7 @@ pub(crate) use server::GPG_OPENPGP_SLOTS;
 pub(crate) struct GpgAgent {
     openpgp: Option<OpenPgpCard>,
     idle_tracker: IdleTracker,
-    pin_cache: Option<PinCache>,
+    pin_provider: Arc<dyn PinProvider>,
     key_cache: GpgKeyCache,
     socket_name: Option<String>,
 }
@@ -132,13 +131,13 @@ impl GpgAgent {
     pub(crate) fn new(
         openpgp: Option<OpenPgpCard>,
         idle_tracker: IdleTracker,
-        pin_cache: Option<PinCache>,
+        pin_provider: Arc<dyn PinProvider>,
         socket_name: Option<String>,
     ) -> Self {
         Self {
             openpgp,
             idle_tracker,
-            pin_cache,
+            pin_provider,
             key_cache: GpgKeyCache::new(),
             socket_name,
         }
@@ -151,9 +150,7 @@ impl GpgAgent {
     }
 
     pub(crate) fn clear_pin_cache(&self) {
-        if let Some(pin_cache) = &self.pin_cache {
-            pin_cache.clear();
-        }
+        self.pin_provider.clear_cache();
     }
 
     pub(crate) fn clear_key_cache(&self) {
@@ -170,7 +167,7 @@ pub(crate) async fn serve(listener: UnixListener, agent: GpgAgent) -> Result<(),
                 stream,
                 conn_agent.openpgp,
                 conn_agent.idle_tracker,
-                conn_agent.pin_cache,
+                conn_agent.pin_provider,
                 conn_agent.key_cache,
                 conn_agent.socket_name,
             )

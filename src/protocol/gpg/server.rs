@@ -1,5 +1,6 @@
 use std::fmt::Write as _;
 use std::str::FromStr;
+use std::sync::Arc;
 
 use keyroost_openpgp::{AlgorithmAttributes, Curve, EccKind, KeyCrt};
 use keyroost_transport::TransportError;
@@ -14,8 +15,7 @@ use crate::{
     },
     card::CardOperationOutcome,
     idle::IdleTracker,
-    pin_cache::PinCache,
-    pinentry::PinentryEnv,
+    pinentry::{PinProvider, PinentryEnv},
     protocol::gpg::{
         GpgCardBackend,
         cache::{GpgCachedKey, GpgKeyCache},
@@ -151,7 +151,7 @@ impl ConnectionState {
 pub(super) struct ServerContext<C> {
     pub(super) card: Option<C>,
     pub(super) idle_tracker: IdleTracker,
-    pub(super) pin_cache: Option<PinCache>,
+    pub(super) pin_provider: Arc<dyn PinProvider>,
     pub(super) key_cache: GpgKeyCache,
     pub(super) socket_name: Option<String>,
 }
@@ -173,7 +173,7 @@ pub(crate) async fn serve_connection<S, C>(
     stream: S,
     card: Option<C>,
     idle_tracker: IdleTracker,
-    pin_cache: Option<PinCache>,
+    pin_provider: Arc<dyn PinProvider>,
     key_cache: GpgKeyCache,
     socket_name: Option<String>,
 ) -> Result<(), std::io::Error>
@@ -187,7 +187,7 @@ where
     let ctx = ServerContext {
         card,
         idle_tracker,
-        pin_cache,
+        pin_provider,
         key_cache,
         socket_name,
     };
@@ -272,9 +272,7 @@ where
             if let Some(card) = &ctx.card {
                 card.disconnect().await;
             }
-            if let Some(pin_cache) = &ctx.pin_cache {
-                pin_cache.clear();
-            }
+            ctx.pin_provider.clear_cache();
             ctx.key_cache.clear();
             write_line(writer, "OK").await?;
         }
@@ -1292,7 +1290,8 @@ pub(super) fn map_card_error(err: &crate::Error) -> (u32, String) {
 mod tests {
     use super::*;
     use crate::card::openpgp::{OpenPgpCardStatus, OpenPgpKeyInfo};
-    use crate::pinentry::Applet;
+    use crate::pin_cache::MemoryCachedPinProvider;
+    use crate::pinentry::{Applet, DirectPinProvider, SystemPinentry};
     use keyroost_openpgp::{PublicKey, RsaAttributes, RsaImportFormat};
     use ssh_agent_lib::secrecy::SecretBox;
     use std::sync::{
@@ -1655,17 +1654,19 @@ mod tests {
     async fn spawn_server(
         card: Option<MockCard>,
         idle_tracker: IdleTracker,
-        pin_cache: Option<PinCache>,
+        pin_provider: Option<Arc<dyn PinProvider>>,
         key_cache: GpgKeyCache,
         socket_name: Option<String>,
     ) -> (TestClient, tokio::task::JoinHandle<()>) {
+        let pin_provider = pin_provider
+            .unwrap_or_else(|| Arc::new(DirectPinProvider::new(SystemPinentry::default())));
         let (client_stream, server_stream) = tokio::io::duplex(16 * 1024);
         let handle = tokio::spawn(async move {
             let _ = serve_connection(
                 server_stream,
                 card,
                 idle_tracker,
-                pin_cache,
+                pin_provider,
                 key_cache,
                 socket_name,
             )
@@ -2051,10 +2052,14 @@ mod tests {
     async fn clear_passphrase_and_reloadagent_clear_caches_and_disconnect() {
         let (sig_info, sig_kg) = ed25519_key_info(KeyCrt::Sign, 1);
         let card = MockCard::new(vec![sig_info]);
-        let pin_cache = PinCache::new(Duration::from_secs(60), None);
+        let pin_provider = Arc::new(MemoryCachedPinProvider::new(
+            SystemPinentry::default(),
+            Duration::from_secs(60),
+            None,
+        ));
         let key_cache = GpgKeyCache::new();
 
-        pin_cache.insert(
+        pin_provider.seed_pin(
             Applet::OpenPgp,
             Some(1),
             SecretBox::from(Box::<str>::from("123456")),
@@ -2063,7 +2068,7 @@ mod tests {
         let (mut client, handle) = spawn_server(
             Some(card.clone()),
             IdleTracker::new(),
-            Some(pin_cache.clone()),
+            Some(Arc::clone(&pin_provider) as Arc<dyn PinProvider>),
             key_cache.clone(),
             None,
         )
@@ -2078,12 +2083,12 @@ mod tests {
             client.command("CLEAR_PASSPHRASE --mode=normal foo").await.2,
             "OK"
         );
-        assert!(pin_cache.get(Applet::OpenPgp, Some(1)).is_none());
+        assert!(pin_provider.cached_pin(Applet::OpenPgp, Some(1)).is_none());
         assert!(key_cache.get(&sig_kg).is_none());
         assert_eq!(card.disconnect_calls(), 1);
 
         // Re-populate and test RELOADAGENT
-        pin_cache.insert(
+        pin_provider.seed_pin(
             Applet::OpenPgp,
             Some(1),
             SecretBox::from(Box::<str>::from("654321")),
@@ -2092,7 +2097,7 @@ mod tests {
         assert!(key_cache.get(&sig_kg).is_some());
 
         assert_eq!(client.command("RELOADAGENT").await.2, "OK");
-        assert!(pin_cache.get(Applet::OpenPgp, Some(1)).is_none());
+        assert!(pin_provider.cached_pin(Applet::OpenPgp, Some(1)).is_none());
         assert!(key_cache.get(&sig_kg).is_none());
         assert_eq!(card.disconnect_calls(), 2);
 

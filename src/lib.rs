@@ -455,32 +455,26 @@ pub async fn run_with_listeners(
         exit_on_idle,
         pin_cache,
     } = options;
-    let (pin_cache, external_pin_cache) = match pin_cache {
-        PinCacheStrategy::None => (None, false),
-        PinCacheStrategy::Memory { ttl, max_ttl } => {
-            (Some(pin_cache::PinCache::new(ttl, max_ttl)), false)
-        }
-        PinCacheStrategy::Pinentry => (None, true),
+    let pinentry = pinentry::SystemPinentry::new(pinentry_binary);
+    let pin_provider: Arc<dyn pinentry::PinProvider> = match pin_cache {
+        PinCacheStrategy::None => Arc::new(pinentry::DirectPinProvider::new(pinentry)),
+        PinCacheStrategy::Memory { ttl, max_ttl } => Arc::new(
+            pin_cache::MemoryCachedPinProvider::new(pinentry, ttl, max_ttl),
+        ),
+        PinCacheStrategy::Pinentry => Arc::new(pinentry::ExternalCachedPinProvider::new(pinentry)),
     };
-    let pinentry = pinentry::SystemPinentry::new(pinentry_binary, external_pin_cache);
     let idle_tracker = IdleTracker::new();
 
     let piv_card = piv.map(|opts| {
         PivCard::new(
             opts.reader,
             opts.slots,
-            pinentry.clone(),
+            Arc::clone(&pin_provider),
             connection_mode,
-            pin_cache.clone(),
         )
     });
     let openpgp_card = openpgp.map(|opts| {
-        OpenPgpCard::new(
-            opts.reader,
-            pinentry,
-            connection_mode,
-            pin_cache.clone(),
-        )
+        OpenPgpCard::new(opts.reader, Arc::clone(&pin_provider), connection_mode)
     });
 
     let ssh_agent = listeners.ssh.as_ref().map(|_| {
@@ -491,7 +485,7 @@ pub async fn run_with_listeners(
         if let Some(openpgp) = openpgp_card.clone() {
             backends.push(Arc::new(CachedSshBackend::new(openpgp)));
         }
-        SshAgent::new(backends, idle_tracker.clone(), pin_cache.clone())
+        SshAgent::new(backends, idle_tracker.clone(), Arc::clone(&pin_provider))
     });
 
     let gpg_socket_name = listeners.gpg_socket_name.or_else(|| {
@@ -506,7 +500,7 @@ pub async fn run_with_listeners(
         GpgAgent::new(
             openpgp_card,
             idle_tracker.clone(),
-            pin_cache,
+            pin_provider,
             gpg_socket_name,
         )
     });

@@ -5,7 +5,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use ssh_agent_lib::secrecy::SecretBox;
+use ssh_agent_lib::secrecy::{ExposeSecret, SecretBox};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::assuan::{is_cancelled_err, percent_decode, percent_encode};
@@ -59,24 +59,150 @@ pub(crate) trait Pinentry {
         serial: Option<u128>,
         options: PinPromptOptions<'_>,
     ) -> Result<Option<SecretBox<str>>, crate::Error>;
+}
 
-    fn external_cache_enabled(&self) -> bool {
-        false
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PinRequest<'a> {
+    pub(crate) applet: Applet,
+    pub(crate) serial: Option<u128>,
+    pub(crate) allow_cache: bool,
+    pub(crate) description: Option<&'a str>,
+    pub(crate) env: Option<&'a PinentryEnv>,
+}
+
+#[derive(Debug)]
+pub(crate) enum PinVerifyResult {
+    Accepted,
+    Rejected(crate::Error),
+}
+
+pub(crate) trait PinProvider: Send + Sync {
+    fn verify_pin(
+        &self,
+        request: PinRequest<'_>,
+        verify: &mut dyn FnMut(&[u8]) -> Result<PinVerifyResult, crate::Error>,
+    ) -> Result<bool, crate::Error>;
+
+    fn clear_cache(&self) {}
+}
+
+pub(crate) struct DirectPinProvider<P> {
+    pinentry: P,
+}
+
+impl<P> DirectPinProvider<P> {
+    pub(crate) fn new(pinentry: P) -> Self {
+        Self { pinentry }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pinentry(&self) -> &P {
+        &self.pinentry
+    }
+}
+
+impl<P: Pinentry + Send + Sync> PinProvider for DirectPinProvider<P> {
+    fn verify_pin(
+        &self,
+        request: PinRequest<'_>,
+        verify: &mut dyn FnMut(&[u8]) -> Result<PinVerifyResult, crate::Error>,
+    ) -> Result<bool, crate::Error> {
+        let Some(pin) = self.pinentry.prompt_pin(
+            request.applet,
+            request.serial,
+            PinPromptOptions {
+                allow_external_cache: false,
+                error: None,
+                description: request.description,
+                env: request.env,
+            },
+        )?
+        else {
+            return Ok(false);
+        };
+
+        match verify(pin.expose_secret().as_bytes())? {
+            PinVerifyResult::Accepted => Ok(true),
+            PinVerifyResult::Rejected(err) => Err(err),
+        }
+    }
+}
+
+pub(crate) struct ExternalCachedPinProvider<P> {
+    pinentry: P,
+}
+
+impl<P> ExternalCachedPinProvider<P> {
+    pub(crate) fn new(pinentry: P) -> Self {
+        Self { pinentry }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pinentry(&self) -> &P {
+        &self.pinentry
+    }
+}
+
+impl<P: Pinentry + Send + Sync> PinProvider for ExternalCachedPinProvider<P> {
+    fn verify_pin(
+        &self,
+        request: PinRequest<'_>,
+        verify: &mut dyn FnMut(&[u8]) -> Result<PinVerifyResult, crate::Error>,
+    ) -> Result<bool, crate::Error> {
+        let use_external_cache = request.allow_cache && request.serial.is_some();
+        let Some(fresh_pin) = self.pinentry.prompt_pin(
+            request.applet,
+            request.serial,
+            PinPromptOptions {
+                allow_external_cache: use_external_cache,
+                error: None,
+                description: request.description,
+                env: request.env,
+            },
+        )?
+        else {
+            return Ok(false);
+        };
+
+        match verify(fresh_pin.expose_secret().as_bytes())? {
+            PinVerifyResult::Accepted => Ok(true),
+            PinVerifyResult::Rejected(_) if use_external_cache => {
+                tracing::debug!(
+                    applet = %request.applet,
+                    serial = ?request.serial,
+                    "PIN from external-cache-enabled pinentry rejected by card, retrying once without external cache"
+                );
+                let Some(retry_pin) = self.pinentry.prompt_pin(
+                    request.applet,
+                    request.serial,
+                    PinPromptOptions {
+                        allow_external_cache: false,
+                        error: Some("Incorrect PIN"),
+                        description: request.description,
+                        env: request.env,
+                    },
+                )?
+                else {
+                    return Ok(false);
+                };
+                match verify(retry_pin.expose_secret().as_bytes())? {
+                    PinVerifyResult::Accepted => Ok(true),
+                    PinVerifyResult::Rejected(err) => Err(err),
+                }
+            }
+            PinVerifyResult::Rejected(err) => Err(err),
+        }
     }
 }
 
 #[derive(Clone, Default)]
 pub(crate) struct SystemPinentry {
     binary: Option<String>,
-    external_cache: bool,
 }
 
 impl SystemPinentry {
-    pub(crate) fn new(binary: Option<String>, external_cache: bool) -> Self {
-        Self {
-            binary,
-            external_cache,
-        }
+    pub(crate) fn new(binary: Option<String>) -> Self {
+        Self { binary }
     }
 }
 
@@ -113,8 +239,7 @@ impl Pinentry for SystemPinentry {
         };
 
         let mut reader = BufReader::new(stdout);
-        let use_external_cache =
-            self.external_cache && options.allow_external_cache && serial.is_some();
+        let use_external_cache = options.allow_external_cache && serial.is_some();
         let result = interact_assuan(
             &mut reader,
             &mut stdin,
@@ -135,10 +260,6 @@ impl Pinentry for SystemPinentry {
                 Ok(None)
             }
         }
-    }
-
-    fn external_cache_enabled(&self) -> bool {
-        self.external_cache
     }
 }
 
@@ -702,5 +823,249 @@ mod tests {
                 "BYE",
             ]
         );
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct RecordedPrompt {
+        applet: Applet,
+        serial: Option<u128>,
+        allow_external_cache: bool,
+        error: Option<String>,
+        description: Option<String>,
+        env: Option<PinentryEnv>,
+    }
+
+    struct StubPinentry {
+        responses: std::sync::Mutex<std::collections::VecDeque<Option<&'static str>>>,
+        calls: std::sync::Mutex<Vec<RecordedPrompt>>,
+    }
+
+    impl StubPinentry {
+        fn new(responses: impl IntoIterator<Item = Option<&'static str>>) -> Self {
+            Self {
+                responses: std::sync::Mutex::new(responses.into_iter().collect()),
+                calls: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn calls(&self) -> Vec<RecordedPrompt> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl super::Pinentry for StubPinentry {
+        fn prompt_pin(
+            &self,
+            applet: Applet,
+            serial: Option<u128>,
+            options: PinPromptOptions<'_>,
+        ) -> Result<Option<super::SecretBox<str>>, crate::Error> {
+            self.calls.lock().unwrap().push(RecordedPrompt {
+                applet,
+                serial,
+                allow_external_cache: options.allow_external_cache,
+                error: options.error.map(ToOwned::to_owned),
+                description: options.description.map(ToOwned::to_owned),
+                env: options.env.cloned(),
+            });
+            let pin = self.responses.lock().unwrap().pop_front().flatten();
+            Ok(pin.map(|value| super::SecretBox::from(Box::<str>::from(value))))
+        }
+    }
+
+    #[test]
+    fn direct_pin_provider_prompts_once_and_propagates_outcomes() {
+        use super::{DirectPinProvider, PinProvider, PinRequest, PinVerifyResult};
+
+        let env = PinentryEnv {
+            ttyname: Some("/dev/pts/2".to_owned()),
+            ..Default::default()
+        };
+        let provider = DirectPinProvider::new(StubPinentry::new([
+            Some("123456"),
+            Some("wrong"),
+            None,
+        ]));
+
+        let mut seen = Vec::new();
+        let accepted = provider
+            .verify_pin(
+                PinRequest {
+                    applet: Applet::Piv,
+                    serial: Some(42),
+                    allow_cache: true,
+                    description: Some("Sign"),
+                    env: Some(&env),
+                },
+                &mut |pin| {
+                    seen.push(pin.to_vec());
+                    Ok(PinVerifyResult::Accepted)
+                },
+            )
+            .unwrap();
+        assert!(accepted);
+        assert_eq!(seen, vec![b"123456".to_vec()]);
+        assert_eq!(
+            provider.pinentry().calls(),
+            vec![RecordedPrompt {
+                applet: Applet::Piv,
+                serial: Some(42),
+                allow_external_cache: false,
+                error: None,
+                description: Some("Sign".to_owned()),
+                env: Some(env),
+            }]
+        );
+
+        // Rejected PIN propagates error without retrying.
+        let err = provider
+            .verify_pin(
+                PinRequest {
+                    applet: Applet::OpenPgp,
+                    serial: Some(99),
+                    allow_cache: true,
+                    description: None,
+                    env: None,
+                },
+                &mut |_| Ok(PinVerifyResult::Rejected(crate::Error::Other("bad pin".into()))),
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("bad pin"));
+        assert_eq!(provider.pinentry().calls().len(), 2);
+
+        // Cancelled prompt returns Ok(false) without invoking verify.
+        let mut verify_called = false;
+        let cancelled = provider
+            .verify_pin(
+                PinRequest {
+                    applet: Applet::Piv,
+                    serial: None,
+                    allow_cache: false,
+                    description: None,
+                    env: None,
+                },
+                &mut |_| {
+                    verify_called = true;
+                    Ok(PinVerifyResult::Accepted)
+                },
+            )
+            .unwrap();
+        assert!(!cancelled);
+        assert!(!verify_called);
+    }
+
+    #[test]
+    fn external_cached_pin_provider_retries_once_on_rejected_when_cache_allowed() {
+        use super::{ExternalCachedPinProvider, PinProvider, PinRequest, PinVerifyResult};
+
+        let provider = ExternalCachedPinProvider::new(StubPinentry::new([
+            Some("stale"),
+            Some("123456"),
+        ]));
+
+        let mut verified = Vec::new();
+        let ok = provider
+            .verify_pin(
+                PinRequest {
+                    applet: Applet::Piv,
+                    serial: Some(7),
+                    allow_cache: true,
+                    description: Some("Unlock"),
+                    env: None,
+                },
+                &mut |pin| {
+                    verified.push(pin.to_vec());
+                    if pin == b"123456" {
+                        Ok(PinVerifyResult::Accepted)
+                    } else {
+                        Ok(PinVerifyResult::Rejected(crate::Error::Other("wrong".into())))
+                    }
+                },
+            )
+            .unwrap();
+
+        assert!(ok);
+        assert_eq!(verified, vec![b"stale".to_vec(), b"123456".to_vec()]);
+        assert_eq!(
+            provider.pinentry().calls(),
+            vec![
+                RecordedPrompt {
+                    applet: Applet::Piv,
+                    serial: Some(7),
+                    allow_external_cache: true,
+                    error: None,
+                    description: Some("Unlock".to_owned()),
+                    env: None,
+                },
+                RecordedPrompt {
+                    applet: Applet::Piv,
+                    serial: Some(7),
+                    allow_external_cache: false,
+                    error: Some("Incorrect PIN".to_owned()),
+                    description: Some("Unlock".to_owned()),
+                    env: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn external_cached_pin_provider_handles_retry_cancel_and_no_cache_cases() {
+        use super::{ExternalCachedPinProvider, PinProvider, PinRequest, PinVerifyResult};
+
+        // Cancelled retry returns Ok(false).
+        let cancel_retry = ExternalCachedPinProvider::new(StubPinentry::new([Some("stale"), None]));
+        let res = cancel_retry
+            .verify_pin(
+                PinRequest {
+                    applet: Applet::OpenPgp,
+                    serial: Some(11),
+                    allow_cache: true,
+                    description: None,
+                    env: None,
+                },
+                &mut |_| Ok(PinVerifyResult::Rejected(crate::Error::Other("wrong".into()))),
+            )
+            .unwrap();
+        assert!(!res);
+        assert_eq!(cancel_retry.pinentry().calls().len(), 2);
+
+        // Fatal error does not retry.
+        let fatal = ExternalCachedPinProvider::new(StubPinentry::new([Some("123456"), Some("999999")]));
+        let err = fatal
+            .verify_pin(
+                PinRequest {
+                    applet: Applet::OpenPgp,
+                    serial: Some(11),
+                    allow_cache: true,
+                    description: None,
+                    env: None,
+                },
+                &mut |_| Err(crate::Error::Other("blocked".into())),
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("blocked"));
+        assert_eq!(fatal.pinentry().calls().len(), 1);
+
+        // Missing serial or allow_cache=false disables external cache and never retries.
+        for (serial, allow_cache) in [(None, true), (Some(11), false)] {
+            let provider =
+                ExternalCachedPinProvider::new(StubPinentry::new([Some("wrong"), Some("123456")]));
+            let err = provider
+                .verify_pin(
+                    PinRequest {
+                        applet: Applet::Piv,
+                        serial,
+                        allow_cache,
+                        description: None,
+                        env: None,
+                    },
+                    &mut |_| Ok(PinVerifyResult::Rejected(crate::Error::Other("wrong".into()))),
+                )
+                .unwrap_err();
+            assert!(err.to_string().contains("wrong"));
+            assert_eq!(provider.pinentry().calls().len(), 1);
+            assert!(!provider.pinentry().calls()[0].allow_external_cache);
+        }
     }
 }

@@ -7,8 +7,7 @@ use tokio::sync::oneshot;
 use crate::{
     ConnectionMode,
     card::CardOperationOutcome,
-    pin_cache::{PinCache, verify_pin_with_cache},
-    pinentry::{Applet, Pinentry, PinentryEnv, SystemPinentry},
+    pinentry::{Applet, PinProvider, PinRequest, PinVerifyResult, PinentryEnv},
 };
 
 #[derive(Clone, Debug)]
@@ -22,8 +21,7 @@ pub(crate) struct PivKeyInfo {
 #[derive(Clone)]
 struct PivConfig {
     slots: Vec<Slot>,
-    pinentry: SystemPinentry,
-    pin_cache: Option<PinCache>,
+    pin_provider: Arc<dyn PinProvider>,
 }
 
 enum PivRequest {
@@ -330,9 +328,8 @@ impl PivCard {
     pub(crate) fn new(
         reader: String,
         slots: Option<Vec<Slot>>,
-        pinentry: SystemPinentry,
+        pin_provider: Arc<dyn PinProvider>,
         connection_mode: ConnectionMode,
-        pin_cache: Option<PinCache>,
     ) -> Self {
         let slots = match slots {
             Some(slots) => dedup_slots(slots),
@@ -348,8 +345,7 @@ impl PivCard {
             reader,
             config: PivConfig {
                 slots,
-                pinentry,
-                pin_cache,
+                pin_provider,
             },
             backend,
             session_state: Arc::new(Mutex::new(PivSessionState::default())),
@@ -462,8 +458,7 @@ impl PivCard {
                             serial,
                             expected_serial,
                             &prepared,
-                            &config.pinentry,
-                            config.pin_cache.as_ref(),
+                            config.pin_provider.as_ref(),
                             prompt_desc.as_deref(),
                             prompt_env.as_ref(),
                         )
@@ -544,8 +539,7 @@ impl PivCard {
                                             serial,
                                             expected_serial,
                                             &prepared,
-                                            &config.pinentry,
-                                            config.pin_cache.as_ref(),
+                                            config.pin_provider.as_ref(),
                                             prompt_desc.as_deref(),
                                             prompt_env.as_deref(),
                                         )
@@ -636,8 +630,7 @@ fn sign_raw_in_session(
     current_serial: Option<u128>,
     expected_serial: Option<u128>,
     prepared: &[u8],
-    pinentry: &impl Pinentry,
-    pin_cache: Option<&PinCache>,
+    pin_provider: &dyn PinProvider,
     prompt_desc: Option<&str>,
     prompt_env: Option<&PinentryEnv>,
 ) -> Result<CardOperationOutcome<Vec<u8>>, crate::Error> {
@@ -662,8 +655,7 @@ fn sign_raw_in_session(
         prepared,
         pin_policy,
         current_serial,
-        pinentry,
-        pin_cache,
+        pin_provider,
         prompt_desc,
         prompt_env,
     ) {
@@ -731,6 +723,14 @@ fn is_piv_wrong_pin(err: &TransportError) -> bool {
     )
 }
 
+fn classify_piv_verify(res: Result<(), TransportError>) -> Result<PinVerifyResult, crate::Error> {
+    match res {
+        Ok(()) => Ok(PinVerifyResult::Accepted),
+        Err(err) if is_piv_wrong_pin(&err) => Ok(PinVerifyResult::Rejected(err.into())),
+        Err(err) => Err(err.into()),
+    }
+}
+
 #[expect(clippy::too_many_arguments)]
 fn sign_with_policy(
     signer: &mut impl PivSigner,
@@ -739,24 +739,22 @@ fn sign_with_policy(
     prepared: &[u8],
     pin_policy: Option<PinPolicy>,
     serial: Option<u128>,
-    pinentry: &impl Pinentry,
-    pin_cache: Option<&PinCache>,
+    pin_provider: &dyn PinProvider,
     prompt_desc: Option<&str>,
     prompt_env: Option<&PinentryEnv>,
 ) -> Result<Option<Vec<u8>>, crate::Error> {
     match pin_policy {
         Some(PinPolicy::Never) => Ok(Some(signer.sign(slot, alg, prepared)?)),
         Some(PinPolicy::Always) => {
-            if !verify_pin_with_cache(
-                Applet::Piv,
-                serial,
-                false,
-                pin_cache,
-                pinentry,
-                prompt_desc,
-                prompt_env,
-                |pin| signer.verify_pin(pin),
-                is_piv_wrong_pin,
+            if !pin_provider.verify_pin(
+                PinRequest {
+                    applet: Applet::Piv,
+                    serial,
+                    allow_cache: false,
+                    description: prompt_desc,
+                    env: prompt_env,
+                },
+                &mut |pin| classify_piv_verify(signer.verify_pin(pin)),
             )? {
                 return Ok(None);
             }
@@ -766,16 +764,15 @@ fn sign_with_policy(
         {
             Ok(signature) => Ok(Some(signature)),
             Err(TransportError::PivSecurityNotSatisfied) => {
-                if !verify_pin_with_cache(
-                    Applet::Piv,
-                    serial,
-                    true,
-                    pin_cache,
-                    pinentry,
-                    prompt_desc,
-                    prompt_env,
-                    |pin| signer.verify_pin(pin),
-                    is_piv_wrong_pin,
+                if !pin_provider.verify_pin(
+                    PinRequest {
+                        applet: Applet::Piv,
+                        serial,
+                        allow_cache: true,
+                        description: prompt_desc,
+                        env: prompt_env,
+                    },
+                    &mut |pin| classify_piv_verify(signer.verify_pin(pin)),
                 )? {
                     return Ok(None);
                 }
@@ -794,13 +791,20 @@ mod tests {
     };
     use crate::{
         ConnectionMode,
-        pin_cache::PinCache,
-        pinentry::{Applet, PinPromptOptions, Pinentry, SystemPinentry},
+        pin_cache::MemoryCachedPinProvider,
+        pinentry::{
+            Applet, DirectPinProvider, ExternalCachedPinProvider, PinPromptOptions, Pinentry,
+            SystemPinentry,
+        },
     };
     use keyroost_piv::{KeyAlg, PinPolicy, Slot};
     use keyroost_transport::TransportError;
     use ssh_agent_lib::secrecy::{ExposeSecret, SecretBox};
-    use std::{cell::RefCell, collections::VecDeque, time::Duration};
+    use std::{
+        collections::VecDeque,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
 
     #[test]
     fn parse_slot_accepts_hex_and_named_identifiers() {
@@ -867,9 +871,8 @@ mod tests {
         let default_card = PivCard::new(
             "reader".to_owned(),
             None,
-            SystemPinentry::default(),
+            Arc::new(DirectPinProvider::new(SystemPinentry::default())),
             ConnectionMode::Ephemeral,
-            None,
         );
         assert_eq!(default_card.config.slots, default_slots());
         assert!(!default_card.config.slots.contains(&Slot::KeyManagement));
@@ -884,9 +887,8 @@ mod tests {
                 Slot::Authentication,
                 Slot::KeyManagement,
             ]),
-            SystemPinentry::default(),
+            Arc::new(DirectPinProvider::new(SystemPinentry::default())),
             ConnectionMode::Ephemeral,
-            None,
         );
         assert_eq!(
             custom_card.config.slots,
@@ -900,36 +902,33 @@ mod tests {
 
     struct MockPinentry {
         default_pin: Option<&'static str>,
-        responses: RefCell<VecDeque<Option<&'static str>>>,
-        external_cache: bool,
-        calls: RefCell<Vec<(bool, Option<String>)>>,
+        responses: Mutex<VecDeque<Option<&'static str>>>,
+        calls: Mutex<Vec<(bool, Option<String>)>>,
     }
 
     impl MockPinentry {
         fn new(pin: Option<&'static str>) -> Self {
             Self {
                 default_pin: pin,
-                responses: RefCell::new(VecDeque::new()),
-                external_cache: false,
-                calls: RefCell::new(Vec::new()),
+                responses: Mutex::new(VecDeque::new()),
+                calls: Mutex::new(Vec::new()),
             }
         }
 
-        fn with_external_cache(responses: impl IntoIterator<Item = Option<&'static str>>) -> Self {
+        fn with_responses(responses: impl IntoIterator<Item = Option<&'static str>>) -> Self {
             Self {
                 default_pin: None,
-                responses: RefCell::new(responses.into_iter().collect()),
-                external_cache: true,
-                calls: RefCell::new(Vec::new()),
+                responses: Mutex::new(responses.into_iter().collect()),
+                calls: Mutex::new(Vec::new()),
             }
         }
 
         fn prompts(&self) -> usize {
-            self.calls.borrow().len()
+            self.calls.lock().unwrap().len()
         }
 
         fn calls(&self) -> Vec<(bool, Option<String>)> {
-            self.calls.borrow().clone()
+            self.calls.lock().unwrap().clone()
         }
     }
 
@@ -940,20 +939,17 @@ mod tests {
             _serial: Option<u128>,
             options: PinPromptOptions<'_>,
         ) -> Result<Option<SecretBox<str>>, crate::Error> {
-            self.calls.borrow_mut().push((
+            self.calls.lock().unwrap().push((
                 options.allow_external_cache,
                 options.error.map(ToOwned::to_owned),
             ));
             let pin = self
                 .responses
-                .borrow_mut()
+                .lock()
+                .unwrap()
                 .pop_front()
                 .unwrap_or(self.default_pin);
             Ok(pin.map(|value| SecretBox::new(value.to_owned().into_boxed_str())))
-        }
-
-        fn external_cache_enabled(&self) -> bool {
-            self.external_cache
         }
     }
 
@@ -1020,7 +1016,7 @@ mod tests {
     #[test]
     fn never_policy_signs_without_prompting_or_verifying() {
         let mut signer = MockSigner::new(false, vec![1, 2, 3]);
-        let pinentry = MockPinentry::new(Some("123456"));
+        let provider = DirectPinProvider::new(MockPinentry::new(Some("123456")));
 
         let res = sign_with_policy(
             &mut signer,
@@ -1029,14 +1025,13 @@ mod tests {
             b"msg",
             Some(PinPolicy::Never),
             Some(1234),
-            &pinentry,
-            None,
+            &provider,
             None,
             None,
         )
         .unwrap_err();
         assert!(matches!(res, crate::Error::Other(_)));
-        assert_eq!(pinentry.prompts(), 0);
+        assert_eq!(provider.pinentry().prompts(), 0);
         assert_eq!(signer.verifies, 0);
         assert_eq!(signer.signs, 1);
 
@@ -1048,14 +1043,13 @@ mod tests {
             b"msg",
             Some(PinPolicy::Never),
             Some(1234),
-            &pinentry,
-            None,
+            &provider,
             None,
             None,
         )
         .unwrap();
         assert_eq!(res, Some(vec![1, 2, 3]));
-        assert_eq!(pinentry.prompts(), 0);
+        assert_eq!(provider.pinentry().prompts(), 0);
         assert_eq!(verified_signer.verifies, 0);
         assert_eq!(verified_signer.signs, 1);
     }
@@ -1063,7 +1057,7 @@ mod tests {
     #[test]
     fn always_policy_always_prompts_and_verifies_before_signing() {
         let mut signer = MockSigner::new(true, vec![4, 5, 6]);
-        let pinentry = MockPinentry::new(Some("123456"));
+        let provider = DirectPinProvider::new(MockPinentry::new(Some("123456")));
 
         let res = sign_with_policy(
             &mut signer,
@@ -1072,15 +1066,14 @@ mod tests {
             b"msg",
             Some(PinPolicy::Always),
             Some(1234),
-            &pinentry,
-            None,
+            &provider,
             None,
             None,
         )
         .unwrap();
 
         assert_eq!(res, Some(vec![4, 5, 6]));
-        assert_eq!(pinentry.prompts(), 1);
+        assert_eq!(provider.pinentry().prompts(), 1);
         assert_eq!(signer.verifies, 1);
         assert_eq!(signer.signs, 1);
     }
@@ -1088,7 +1081,7 @@ mod tests {
     #[test]
     fn always_policy_returns_none_when_prompt_cancelled() {
         let mut signer = MockSigner::new(false, vec![4, 5, 6]);
-        let pinentry = MockPinentry::new(None);
+        let provider = DirectPinProvider::new(MockPinentry::new(None));
 
         let res = sign_with_policy(
             &mut signer,
@@ -1097,8 +1090,7 @@ mod tests {
             b"msg",
             Some(PinPolicy::Always),
             Some(1234),
-            &pinentry,
-            None,
+            &provider,
             None,
             None,
         )
@@ -1112,7 +1104,7 @@ mod tests {
     #[test]
     fn once_policy_skips_prompt_when_already_verified() {
         let mut signer = MockSigner::new(true, vec![7, 8, 9]);
-        let pinentry = MockPinentry::new(Some("123456"));
+        let provider = DirectPinProvider::new(MockPinentry::new(Some("123456")));
 
         let res = sign_with_policy(
             &mut signer,
@@ -1121,15 +1113,14 @@ mod tests {
             b"msg",
             Some(PinPolicy::Once),
             Some(1234),
-            &pinentry,
-            None,
+            &provider,
             None,
             None,
         )
         .unwrap();
 
         assert_eq!(res, Some(vec![7, 8, 9]));
-        assert_eq!(pinentry.prompts(), 0);
+        assert_eq!(provider.pinentry().prompts(), 0);
         assert_eq!(signer.verifies, 0);
         assert_eq!(signer.signs, 1);
     }
@@ -1137,7 +1128,7 @@ mod tests {
     #[test]
     fn once_policy_prompts_and_verifies_when_security_not_satisfied() {
         let mut signer = MockSigner::new(false, vec![10, 11, 12]);
-        let pinentry = MockPinentry::new(Some("123456"));
+        let provider = DirectPinProvider::new(MockPinentry::new(Some("123456")));
 
         let res = sign_with_policy(
             &mut signer,
@@ -1146,15 +1137,14 @@ mod tests {
             b"msg",
             Some(PinPolicy::Once),
             Some(1234),
-            &pinentry,
-            None,
+            &provider,
             None,
             None,
         )
         .unwrap();
 
         assert_eq!(res, Some(vec![10, 11, 12]));
-        assert_eq!(pinentry.prompts(), 1);
+        assert_eq!(provider.pinentry().prompts(), 1);
         assert_eq!(signer.verifies, 1);
         assert_eq!(signer.signs, 2);
     }
@@ -1162,7 +1152,7 @@ mod tests {
     #[test]
     fn once_policy_returns_none_when_prompt_cancelled() {
         let mut signer = MockSigner::new(false, vec![10, 11, 12]);
-        let pinentry = MockPinentry::new(None);
+        let provider = DirectPinProvider::new(MockPinentry::new(None));
 
         let res = sign_with_policy(
             &mut signer,
@@ -1171,8 +1161,7 @@ mod tests {
             b"msg",
             Some(PinPolicy::Once),
             Some(1234),
-            &pinentry,
-            None,
+            &provider,
             None,
             None,
         )
@@ -1187,7 +1176,7 @@ mod tests {
     fn missing_and_default_policy_fall_back_safely() {
         for policy in [None, Some(PinPolicy::Default)] {
             let mut signer = MockSigner::new(false, vec![42]);
-            let pinentry = MockPinentry::new(Some("123456"));
+            let provider = DirectPinProvider::new(MockPinentry::new(Some("123456")));
 
             let res = sign_with_policy(
                 &mut signer,
@@ -1196,19 +1185,18 @@ mod tests {
                 b"msg",
                 policy,
                 Some(1234),
-                &pinentry,
-                None,
+                &provider,
                 None,
                 None,
             )
             .unwrap();
             assert_eq!(res, Some(vec![42]));
-            assert_eq!(pinentry.prompts(), 1);
+            assert_eq!(provider.pinentry().prompts(), 1);
             assert_eq!(signer.verifies, 1);
             assert_eq!(signer.signs, 2);
 
             let mut signer_cached = MockSigner::new(true, vec![43]);
-            let pinentry_cached = MockPinentry::new(Some("123456"));
+            let provider_cached = DirectPinProvider::new(MockPinentry::new(Some("123456")));
             let res_cached = sign_with_policy(
                 &mut signer_cached,
                 Slot::Authentication,
@@ -1216,14 +1204,13 @@ mod tests {
                 b"msg",
                 policy,
                 Some(1234),
-                &pinentry_cached,
-                None,
+                &provider_cached,
                 None,
                 None,
             )
             .unwrap();
             assert_eq!(res_cached, Some(vec![43]));
-            assert_eq!(pinentry_cached.prompts(), 0);
+            assert_eq!(provider_cached.pinentry().prompts(), 0);
             assert_eq!(signer_cached.verifies, 0);
             assert_eq!(signer_cached.signs, 1);
         }
@@ -1233,7 +1220,7 @@ mod tests {
     fn once_policy_propagates_non_security_sign_errors_without_prompting() {
         let mut signer = MockSigner::new(false, vec![]);
         signer.sign_error = Some(|| TransportError::PivBadPinLength);
-        let pinentry = MockPinentry::new(Some("123456"));
+        let provider = DirectPinProvider::new(MockPinentry::new(Some("123456")));
 
         let err = sign_with_policy(
             &mut signer,
@@ -1242,22 +1229,24 @@ mod tests {
             b"msg",
             Some(PinPolicy::Once),
             Some(1234),
-            &pinentry,
-            None,
+            &provider,
             None,
             None,
         )
         .unwrap_err();
 
         assert!(matches!(err, crate::Error::Other(_)));
-        assert_eq!(pinentry.prompts(), 0);
+        assert_eq!(provider.pinentry().prompts(), 0);
         assert_eq!(signer.verifies, 0);
     }
 
     #[test]
     fn cache_miss_inserts_pin_and_second_sign_hits_cache_and_refreshes_ttl() {
-        let cache = PinCache::new(Duration::from_secs(60), None);
-        let pinentry = MockPinentry::new(Some("123456"));
+        let provider = MemoryCachedPinProvider::new(
+            MockPinentry::new(Some("123456")),
+            Duration::from_secs(60),
+            None,
+        );
 
         let mut signer1 = MockSigner::new(false, vec![1, 2, 3]);
         let res1 = sign_with_policy(
@@ -1267,24 +1256,23 @@ mod tests {
             b"msg",
             Some(PinPolicy::Once),
             Some(1234),
-            &pinentry,
-            Some(&cache),
+            &provider,
             None,
             None,
         )
         .unwrap();
 
         assert_eq!(res1, Some(vec![1, 2, 3]));
-        assert_eq!(pinentry.prompts(), 1);
+        assert_eq!(provider.pinentry().prompts(), 1);
         assert_eq!(signer1.verifies, 1);
         assert_eq!(
-            cache
-                .get(Applet::Piv, Some(1234))
+            provider
+                .cached_pin(Applet::Piv, Some(1234))
                 .as_ref()
                 .map(ExposeSecret::expose_secret),
             Some("123456")
         );
-        let expires_before = cache.expires_at(Applet::Piv, Some(1234)).unwrap();
+        let expires_before = provider.expires_at(Applet::Piv, Some(1234)).unwrap();
 
         std::thread::sleep(Duration::from_millis(2));
 
@@ -1296,25 +1284,27 @@ mod tests {
             b"msg",
             Some(PinPolicy::Once),
             Some(1234),
-            &pinentry,
-            Some(&cache),
+            &provider,
             None,
             None,
         )
         .unwrap();
 
         assert_eq!(res2, Some(vec![4, 5, 6]));
-        assert_eq!(pinentry.prompts(), 1);
+        assert_eq!(provider.pinentry().prompts(), 1);
         assert_eq!(signer2.verifies, 1);
         assert_eq!(signer2.verified_pins, vec![b"123456".to_vec()]);
-        let expires_after = cache.expires_at(Applet::Piv, Some(1234)).unwrap();
+        let expires_after = provider.expires_at(Applet::Piv, Some(1234)).unwrap();
         assert!(expires_after > expires_before);
     }
 
     #[test]
     fn fresh_prompt_verify_failure_does_not_cache_wrong_pin() {
-        let cache = PinCache::new(Duration::from_secs(60), None);
-        let pinentry = MockPinentry::new(Some("000000"));
+        let provider = MemoryCachedPinProvider::new(
+            MockPinentry::new(Some("000000")),
+            Duration::from_secs(60),
+            None,
+        );
         let mut signer = MockSigner::new(false, vec![1, 2, 3]);
 
         let err = sign_with_policy(
@@ -1324,17 +1314,16 @@ mod tests {
             b"msg",
             Some(PinPolicy::Once),
             Some(1234),
-            &pinentry,
-            Some(&cache),
+            &provider,
             None,
             None,
         )
         .unwrap_err();
 
         assert!(matches!(err, crate::Error::Other(_)));
-        assert_eq!(pinentry.prompts(), 1);
+        assert_eq!(provider.pinentry().prompts(), 1);
         assert_eq!(signer.verifies, 1);
-        assert!(cache.get(Applet::Piv, Some(1234)).is_none());
+        assert!(provider.cached_pin(Applet::Piv, Some(1234)).is_none());
     }
 
     #[test]
@@ -1359,10 +1348,13 @@ mod tests {
         ];
 
         for handler in wrong_pin_handlers {
-            let cache = PinCache::new(Duration::from_secs(60), None);
-            cache.insert(Applet::Piv, Some(1234), secret("stale1"));
+            let provider = MemoryCachedPinProvider::new(
+                MockPinentry::new(Some("123456")),
+                Duration::from_secs(60),
+                None,
+            );
+            provider.seed_pin(Applet::Piv, Some(1234), secret("stale1"));
 
-            let pinentry = MockPinentry::new(Some("123456"));
             let mut signer = MockSigner::new(false, vec![9, 8, 7]);
             signer.verify_handler = handler;
 
@@ -1373,23 +1365,22 @@ mod tests {
                 b"msg",
                 Some(PinPolicy::Once),
                 Some(1234),
-                &pinentry,
-                Some(&cache),
+                &provider,
                 None,
                 None,
             )
             .unwrap();
 
             assert_eq!(res, Some(vec![9, 8, 7]));
-            assert_eq!(pinentry.prompts(), 1);
+            assert_eq!(provider.pinentry().prompts(), 1);
             assert_eq!(signer.verifies, 2);
             assert_eq!(
                 signer.verified_pins,
                 vec![b"stale1".to_vec(), b"123456".to_vec()]
             );
             assert_eq!(
-                cache
-                    .get(Applet::Piv, Some(1234))
+                provider
+                    .cached_pin(Applet::Piv, Some(1234))
                     .as_ref()
                     .map(ExposeSecret::expose_secret),
                 Some("123456")
@@ -1399,10 +1390,10 @@ mod tests {
 
     #[test]
     fn wrong_cached_pin_with_cancelled_reprompt_evicts_and_returns_none() {
-        let cache = PinCache::new(Duration::from_secs(60), None);
-        cache.insert(Applet::Piv, Some(1234), secret("stale1"));
+        let provider =
+            MemoryCachedPinProvider::new(MockPinentry::new(None), Duration::from_secs(60), None);
+        provider.seed_pin(Applet::Piv, Some(1234), secret("stale1"));
 
-        let pinentry = MockPinentry::new(None);
         let mut signer = MockSigner::new(false, vec![9, 8, 7]);
 
         let res = sign_with_policy(
@@ -1412,17 +1403,16 @@ mod tests {
             b"msg",
             Some(PinPolicy::Once),
             Some(1234),
-            &pinentry,
-            Some(&cache),
+            &provider,
             None,
             None,
         )
         .unwrap();
 
         assert_eq!(res, None);
-        assert_eq!(pinentry.prompts(), 1);
+        assert_eq!(provider.pinentry().prompts(), 1);
         assert_eq!(signer.verifies, 1);
-        assert!(cache.get(Applet::Piv, Some(1234)).is_none());
+        assert!(provider.cached_pin(Applet::Piv, Some(1234)).is_none());
     }
 
     #[test]
@@ -1442,10 +1432,13 @@ mod tests {
         ];
 
         for handler in fatal_handlers {
-            let cache = PinCache::new(Duration::from_secs(60), None);
-            cache.insert(Applet::Piv, Some(1234), secret("123456"));
+            let provider = MemoryCachedPinProvider::new(
+                MockPinentry::new(Some("123456")),
+                Duration::from_secs(60),
+                None,
+            );
+            provider.seed_pin(Applet::Piv, Some(1234), secret("123456"));
 
-            let pinentry = MockPinentry::new(Some("123456"));
             let mut signer = MockSigner::new(false, vec![9, 8, 7]);
             signer.verify_handler = handler;
 
@@ -1456,25 +1449,27 @@ mod tests {
                 b"msg",
                 Some(PinPolicy::Once),
                 Some(1234),
-                &pinentry,
-                Some(&cache),
+                &provider,
                 None,
                 None,
             )
             .unwrap_err();
 
             assert!(matches!(err, crate::Error::Other(_)));
-            assert_eq!(pinentry.prompts(), 0);
+            assert_eq!(provider.pinentry().prompts(), 0);
             assert_eq!(signer.verifies, 1);
-            assert!(cache.get(Applet::Piv, Some(1234)).is_none());
+            assert!(provider.cached_pin(Applet::Piv, Some(1234)).is_none());
         }
     }
 
     #[test]
     fn always_policy_bypasses_cache_for_reads_and_writes() {
         // With an empty cache, Always prompts and does not insert the entered PIN.
-        let empty_cache = PinCache::new(Duration::from_secs(60), None);
-        let pinentry = MockPinentry::new(Some("123456"));
+        let empty_provider = MemoryCachedPinProvider::new(
+            MockPinentry::new(Some("123456")),
+            Duration::from_secs(60),
+            None,
+        );
         let mut signer = MockSigner::new(false, vec![1, 2, 3]);
 
         let res = sign_with_policy(
@@ -1484,22 +1479,24 @@ mod tests {
             b"msg",
             Some(PinPolicy::Always),
             Some(1234),
-            &pinentry,
-            Some(&empty_cache),
+            &empty_provider,
             None,
             None,
         )
         .unwrap();
 
         assert_eq!(res, Some(vec![1, 2, 3]));
-        assert_eq!(pinentry.prompts(), 1);
+        assert_eq!(empty_provider.pinentry().prompts(), 1);
         assert_eq!(signer.verifies, 1);
-        assert!(empty_cache.get(Applet::Piv, Some(1234)).is_none());
+        assert!(empty_provider.cached_pin(Applet::Piv, Some(1234)).is_none());
 
         // Even when a PIN is already cached, Always prompts and uses the prompted PIN.
-        let populated_cache = PinCache::new(Duration::from_secs(60), None);
-        populated_cache.insert(Applet::Piv, Some(1234), secret("cached"));
-        let pinentry2 = MockPinentry::new(Some("123456"));
+        let populated_provider = MemoryCachedPinProvider::new(
+            MockPinentry::new(Some("123456")),
+            Duration::from_secs(60),
+            None,
+        );
+        populated_provider.seed_pin(Applet::Piv, Some(1234), secret("cached"));
         let mut signer2 = MockSigner::new(false, vec![4, 5, 6]);
 
         let res2 = sign_with_policy(
@@ -1509,19 +1506,18 @@ mod tests {
             b"msg",
             Some(PinPolicy::Always),
             Some(1234),
-            &pinentry2,
-            Some(&populated_cache),
+            &populated_provider,
             None,
             None,
         )
         .unwrap();
 
         assert_eq!(res2, Some(vec![4, 5, 6]));
-        assert_eq!(pinentry2.prompts(), 1);
+        assert_eq!(populated_provider.pinentry().prompts(), 1);
         assert_eq!(signer2.verified_pins, vec![b"123456".to_vec()]);
         assert_eq!(
-            populated_cache
-                .get(Applet::Piv, Some(1234))
+            populated_provider
+                .cached_pin(Applet::Piv, Some(1234))
                 .as_ref()
                 .map(ExposeSecret::expose_secret),
             Some("cached")
@@ -1530,7 +1526,10 @@ mod tests {
 
     #[test]
     fn external_cache_wrong_pin_retries_once_without_external_cache_and_with_error() {
-        let pinentry = MockPinentry::with_external_cache([Some("stale1"), Some("123456")]);
+        let provider = ExternalCachedPinProvider::new(MockPinentry::with_responses([
+            Some("stale1"),
+            Some("123456"),
+        ]));
         let mut signer = MockSigner::new(false, vec![1, 2, 3]);
 
         let res = sign_with_policy(
@@ -1540,8 +1539,7 @@ mod tests {
             b"msg",
             Some(PinPolicy::Once),
             Some(1234),
-            &pinentry,
-            None,
+            &provider,
             None,
             None,
         )
@@ -1549,7 +1547,7 @@ mod tests {
 
         assert_eq!(res, Some(vec![1, 2, 3]));
         assert_eq!(
-            pinentry.calls(),
+            provider.pinentry().calls(),
             vec![(true, None), (false, Some("Incorrect PIN".to_owned()))]
         );
         assert_eq!(
@@ -1558,7 +1556,10 @@ mod tests {
         );
 
         // If retry also fails with wrong PIN, it propagates the error without looping.
-        let pinentry2 = MockPinentry::with_external_cache([Some("stale1"), Some("wrong2")]);
+        let provider2 = ExternalCachedPinProvider::new(MockPinentry::with_responses([
+            Some("stale1"),
+            Some("wrong2"),
+        ]));
         let mut signer2 = MockSigner::new(false, vec![1, 2, 3]);
         let err = sign_with_policy(
             &mut signer2,
@@ -1567,15 +1568,14 @@ mod tests {
             b"msg",
             Some(PinPolicy::Once),
             Some(1234),
-            &pinentry2,
-            None,
+            &provider2,
             None,
             None,
         )
         .unwrap_err();
         assert!(matches!(err, crate::Error::Other(_)));
         assert_eq!(
-            pinentry2.calls(),
+            provider2.pinentry().calls(),
             vec![(true, None), (false, Some("Incorrect PIN".to_owned()))]
         );
         assert_eq!(signer2.verifies, 2);
@@ -1583,7 +1583,10 @@ mod tests {
 
     #[test]
     fn external_cache_always_policy_never_enables_external_cache_or_retries() {
-        let pinentry = MockPinentry::with_external_cache([Some("wrong1"), Some("123456")]);
+        let provider = ExternalCachedPinProvider::new(MockPinentry::with_responses([
+            Some("wrong1"),
+            Some("123456"),
+        ]));
         let mut signer = MockSigner::new(false, vec![1, 2, 3]);
 
         let err = sign_with_policy(
@@ -1593,15 +1596,14 @@ mod tests {
             b"msg",
             Some(PinPolicy::Always),
             Some(1234),
-            &pinentry,
-            None,
+            &provider,
             None,
             None,
         )
         .unwrap_err();
 
         assert!(matches!(err, crate::Error::Other(_)));
-        assert_eq!(pinentry.calls(), vec![(false, None)]);
+        assert_eq!(provider.pinentry().calls(), vec![(false, None)]);
         assert_eq!(signer.verifies, 1);
     }
 
@@ -1868,7 +1870,7 @@ mod tests {
     #[test]
     fn sign_raw_signs_directly_when_serial_matches() {
         let mut session = MockSlotSession::new(true, vec![0xAA; 64]);
-        let pinentry = MockPinentry::new(Some("123456"));
+        let provider = DirectPinProvider::new(MockPinentry::new(Some("123456")));
 
         let outcome = sign_raw_in_session(
             &mut session,
@@ -1877,8 +1879,7 @@ mod tests {
             Some(42),
             Some(42),
             b"challenge",
-            &pinentry,
-            None,
+            &provider,
             None,
             None,
         )
@@ -1893,7 +1894,7 @@ mod tests {
     #[test]
     fn sign_raw_returns_not_found_on_serial_mismatch_without_signing() {
         let mut session = MockSlotSession::new(true, vec![0xAA; 64]);
-        let pinentry = MockPinentry::new(Some("123456"));
+        let provider = DirectPinProvider::new(MockPinentry::new(Some("123456")));
 
         let outcome = sign_raw_in_session(
             &mut session,
@@ -1902,8 +1903,7 @@ mod tests {
             Some(99),
             Some(42),
             b"challenge",
-            &pinentry,
-            None,
+            &provider,
             None,
             None,
         )
@@ -1911,7 +1911,7 @@ mod tests {
 
         assert_eq!(outcome, CardOperationOutcome::NotFound);
         assert_eq!(session.signer.signs, 0);
-        assert_eq!(pinentry.prompts(), 0);
+        assert_eq!(provider.pinentry().prompts(), 0);
     }
 
     #[test]
@@ -1922,7 +1922,7 @@ mod tests {
             sw1: 0x6A,
             sw2: 0x88,
         });
-        let pinentry = MockPinentry::new(Some("123456"));
+        let provider = DirectPinProvider::new(MockPinentry::new(Some("123456")));
 
         let outcome = sign_raw_in_session(
             &mut stale_session,
@@ -1931,8 +1931,7 @@ mod tests {
             Some(42),
             Some(42),
             b"challenge",
-            &pinentry,
-            None,
+            &provider,
             None,
             None,
         )
@@ -1940,7 +1939,7 @@ mod tests {
         assert_eq!(outcome, CardOperationOutcome::NotFound);
 
         let mut cancel_session = MockSlotSession::new(false, vec![0xAA; 64]);
-        let cancel_pinentry = MockPinentry::new(None);
+        let cancel_provider = DirectPinProvider::new(MockPinentry::new(None));
         let cancel_outcome = sign_raw_in_session(
             &mut cancel_session,
             Slot::Authentication,
@@ -1948,13 +1947,12 @@ mod tests {
             Some(42),
             Some(42),
             b"challenge",
-            &cancel_pinentry,
-            None,
+            &cancel_provider,
             None,
             None,
         )
         .unwrap();
         assert_eq!(cancel_outcome, CardOperationOutcome::UserCancelled);
-        assert_eq!(cancel_pinentry.prompts(), 1);
+        assert_eq!(cancel_provider.pinentry().prompts(), 1);
     }
 }
