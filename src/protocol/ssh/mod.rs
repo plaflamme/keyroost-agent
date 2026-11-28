@@ -1,5 +1,4 @@
 pub(crate) mod backend;
-pub(crate) mod cache;
 pub(crate) mod openpgp;
 pub(crate) mod piv;
 
@@ -16,7 +15,7 @@ use tracing::{debug, trace};
 use crate::{
     idle::IdleTracker,
     pinentry::PinProvider,
-    protocol::ssh::{backend::SshBackend, cache::SignOutcome},
+    protocol::ssh::backend::{SignOutcome, SshBackend},
 };
 
 #[derive(Clone)]

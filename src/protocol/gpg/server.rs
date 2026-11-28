@@ -17,8 +17,7 @@ use crate::{
     idle::IdleTracker,
     pinentry::{PinProvider, PinentryEnv},
     protocol::gpg::{
-        GpgCardBackend,
-        cache::{GpgCachedKey, GpgKeyCache},
+        GpgCachedKey, GpgCardBackend, GpgKeyCache,
         keygrip::{Keygrip, compute_keygrip},
         scd,
         sexp::{
@@ -169,7 +168,7 @@ enum InquireOutcome {
     Error(u32, &'static str),
 }
 
-pub(crate) async fn serve_connection<S, C>(
+pub(super) async fn serve_connection<S, C>(
     stream: S,
     card: C,
     idle_tracker: IdleTracker,

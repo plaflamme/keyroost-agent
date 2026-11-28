@@ -3,10 +3,17 @@ use ssh_agent_lib::{
     ssh_key::{HashAlg, Signature},
 };
 
-use crate::{
-    card::CardOperationOutcome,
-    protocol::ssh::cache::{IdentityCache, SignOutcome},
-};
+use crate::{card::CardOperationOutcome, protocol::Cache};
+
+#[derive(Debug)]
+pub(crate) enum SignOutcome {
+    /// Successfully produced an SSH signature.
+    Signed(Signature),
+    /// Matching key was found, but the user cancelled the PIN prompt.
+    UserCancelled,
+    /// No matching key was found on this backend.
+    NotFound,
+}
 
 #[ssh_agent_lib::async_trait]
 pub(crate) trait SshBackend: Send + Sync {
@@ -43,14 +50,14 @@ pub(crate) trait SshApplet: Send + Sync {
 
 pub(crate) struct CachedSshBackend<A: SshApplet> {
     applet: A,
-    cache: IdentityCache<A::Meta>,
+    cache: Cache<PublicCredential, A::Meta>,
 }
 
 impl<A: SshApplet> CachedSshBackend<A> {
     pub(crate) fn new(applet: A) -> Self {
         Self {
             applet,
-            cache: IdentityCache::new(),
+            cache: Cache::new(),
         }
     }
 }
@@ -156,8 +163,8 @@ mod tests {
         },
     };
 
-    use super::{CachedSshBackend, SshApplet, SshBackend};
-    use crate::{card::CardOperationOutcome, protocol::ssh::cache::SignOutcome};
+    use super::{CachedSshBackend, SignOutcome, SshApplet, SshBackend};
+    use crate::card::CardOperationOutcome;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct TestMeta(u32);

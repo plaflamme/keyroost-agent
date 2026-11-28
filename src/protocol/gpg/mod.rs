@@ -1,4 +1,3 @@
-pub(crate) mod cache;
 pub(crate) mod keygrip;
 pub(crate) mod scd;
 pub(crate) mod server;
@@ -6,7 +5,7 @@ pub(crate) mod sexp;
 
 use std::{future::Future, sync::Arc};
 
-use keyroost_openpgp::KeyCrt;
+use keyroost_openpgp::{AlgorithmAttributes, KeyCrt};
 use tokio::net::UnixListener;
 use tracing::{debug, warn};
 
@@ -17,8 +16,18 @@ use crate::{
     },
     idle::IdleTracker,
     pinentry::{PinProvider, PinentryEnv},
-    protocol::gpg::cache::GpgKeyCache,
+    protocol::{Cache, gpg::keygrip::Keygrip},
 };
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GpgCachedKey {
+    slot: KeyCrt,
+    attrs: AlgorithmAttributes,
+    aid: Vec<u8>,
+    serial: Option<u128>,
+}
+
+type GpgKeyCache = Cache<Keygrip, GpgCachedKey>;
 
 /// Internal card backend abstraction allowing the Assuan server loop to be
 /// unit-tested with a mock card.

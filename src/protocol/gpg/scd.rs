@@ -581,8 +581,7 @@ mod tests {
         idle::IdleTracker,
         pinentry::{DirectPinProvider, PinentryEnv, SystemPinentry},
         protocol::gpg::{
-            GpgCardBackend,
-            cache::GpgKeyCache,
+            GpgCardBackend, GpgKeyCache,
             keygrip::{Keygrip, compute_keygrip},
             server::serve_connection,
             sexp::Sexp,
