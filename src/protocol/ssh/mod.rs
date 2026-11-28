@@ -15,7 +15,10 @@ use tracing::{debug, trace};
 use crate::{
     idle::IdleTracker,
     pinentry::PinProvider,
-    protocol::ssh::backend::{SignOutcome, SshBackend},
+    protocol::{
+        BoxFuture, ProtocolAgent,
+        ssh::backend::{SignOutcome, SshBackend},
+    },
 };
 
 #[derive(Clone)]
@@ -52,6 +55,20 @@ impl SshAgent {
         for backend in self.backends.iter() {
             backend.clear_cache();
         }
+    }
+}
+
+impl ProtocolAgent for SshAgent {
+    fn serve(&self, listener: UnixListener) -> BoxFuture<'static, Result<(), std::io::Error>> {
+        let agent = self.clone();
+        Box::pin(serve(listener, agent))
+    }
+
+    fn reset_on_idle(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.disconnect().await;
+            self.clear_identity_cache();
+        })
     }
 }
 

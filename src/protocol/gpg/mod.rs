@@ -16,7 +16,7 @@ use crate::{
     },
     idle::IdleTracker,
     pinentry::{PinProvider, PinentryEnv},
-    protocol::{Cache, gpg::keygrip::Keygrip},
+    protocol::{BoxFuture, Cache, ProtocolAgent, gpg::keygrip::Keygrip},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,12 +156,22 @@ impl GpgAgent {
         self.openpgp.disconnect().await;
     }
 
-    pub(crate) fn clear_pin_cache(&self) {
-        self.pin_provider.clear_cache();
-    }
-
     pub(crate) fn clear_key_cache(&self) {
         self.key_cache.clear();
+    }
+}
+
+impl ProtocolAgent for GpgAgent {
+    fn serve(&self, listener: UnixListener) -> BoxFuture<'static, Result<(), std::io::Error>> {
+        let agent = self.clone();
+        Box::pin(serve(listener, agent))
+    }
+
+    fn reset_on_idle(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.disconnect().await;
+            self.clear_key_cache();
+        })
     }
 }
 

@@ -1,16 +1,18 @@
-//! Pure-Rust SSH (`ssh-agent`) and GPG (`gpg-agent`) agent library backed by smart-card
+//! Pure-Rust multi-protocol agent library (SSH, GPG, etc.) backed by smart-card
 //! PIV and `OpenPGP` applets via `keyroost` APIs.
 //!
-//! Use [`run_protocols`] to bind Unix-domain sockets for SSH, GPG, or both protocols
+//! Use [`run_protocols`] to bind Unix-domain sockets for the requested protocols
 //! concurrently, or [`run_with_listeners`] to serve pre-bound listeners (for example from
-//! systemd socket activation). When both protocols are active, they share the same
-//! `OpenPGP` card session, PIN cache, pinentry integration, and idle timer.
+//! systemd socket activation). Active protocols share the same smart-card sessions,
+//! PIN cache, pinentry integration, and idle timer.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::UnixListener;
+use tokio::task::JoinSet;
 use tracing::debug;
 
 mod assuan;
@@ -26,34 +28,257 @@ use crate::{
     card::{openpgp::OpenPgpCard, piv::PivCard},
     idle::{AbortOnDrop, IdleTracker, run_idle_disconnect_loop, run_with_idle_exit},
     protocol::{
-        gpg::{GPG_OPENPGP_SLOTS, GpgAgent, serve as serve_gpg},
+        AgentContext, ProtocolAgent,
+        gpg::{GPG_OPENPGP_SLOTS, GpgAgent},
         ssh::{
             SshAgent,
             backend::{CachedSshBackend, SshBackend},
-            openpgp as ssh_openpgp, piv as ssh_piv, serve as serve_ssh,
+            openpgp as ssh_openpgp, piv as ssh_piv,
         },
     },
 };
 pub use keyroost_piv::Slot as PivSlot;
 
-/// Unix-domain socket paths to bind for each supported agent protocol.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ProtocolSockets {
-    /// Optional SSH agent Unix-domain socket path.
-    pub ssh: Option<PathBuf>,
-    /// Optional GPG agent (Assuan) Unix-domain socket path.
-    pub gpg: Option<PathBuf>,
+/// Smart-card applets supported by a [`Protocol`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AppletSupport {
+    /// Whether the protocol can use the PIV applet.
+    pub piv: bool,
+    /// Whether the protocol can use the `OpenPGP` applet.
+    pub openpgp: bool,
 }
 
-/// Pre-bound Unix-domain socket listeners for each supported agent protocol.
+impl AppletSupport {
+    /// Returns `true` if this protocol can only operate with the PIV applet.
+    #[must_use]
+    pub const fn requires_piv(self) -> bool {
+        self.piv && !self.openpgp
+    }
+
+    /// Returns `true` if this protocol can only operate with the `OpenPGP` applet.
+    #[must_use]
+    pub const fn requires_openpgp(self) -> bool {
+        self.openpgp && !self.piv
+    }
+}
+
+/// Supported agent protocols served by `keyroost-agent`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Protocol {
+    /// SSH agent (`ssh-agent`) protocol.
+    Ssh,
+    /// GPG agent (Assuan) protocol.
+    Gpg,
+}
+
+impl Protocol {
+    /// All supported protocols in canonical order.
+    pub const ALL: &[Self] = &[Self::Ssh, Self::Gpg];
+
+    /// Canonical lowercase name of this protocol (used for systemd `LISTEN_FDNAMES` and diagnostics).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Ssh => "ssh",
+            Self::Gpg => "gpg",
+        }
+    }
+
+    /// Parse a protocol name (case-insensitive).
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|proto| proto.name().eq_ignore_ascii_case(name))
+    }
+
+    /// Smart-card applets supported by this protocol.
+    #[must_use]
+    pub const fn supported_applets(self) -> AppletSupport {
+        match self {
+            Self::Ssh => AppletSupport {
+                piv: true,
+                openpgp: true,
+            },
+            Self::Gpg => AppletSupport {
+                piv: false,
+                openpgp: true,
+            },
+        }
+    }
+
+    fn validate_options(self, options: &KeyroostAgentOptions) -> Result<(), std::io::Error> {
+        let support = self.supported_applets();
+        if support.requires_piv() && options.piv.is_none() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{} protocol requires PIV options", self.name()),
+            ));
+        }
+        if support.requires_openpgp() && options.openpgp.is_none() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{} protocol requires OpenPGP options", self.name()),
+            ));
+        }
+        Ok(())
+    }
+
+    fn build(
+        self,
+        ctx: &AgentContext,
+        socket_name: Option<String>,
+    ) -> Result<Arc<dyn ProtocolAgent>, std::io::Error> {
+        match self {
+            Self::Ssh => {
+                let mut backends: Vec<Arc<dyn SshBackend>> = Vec::new();
+                if let Some(piv) = ctx.piv.clone() {
+                    backends.push(Arc::new(CachedSshBackend::new(piv)));
+                }
+                if let Some(openpgp) = ctx.openpgp.clone() {
+                    backends.push(Arc::new(CachedSshBackend::new(openpgp)));
+                }
+                Ok(Arc::new(SshAgent::new(
+                    backends,
+                    ctx.idle_tracker.clone(),
+                    Arc::clone(&ctx.pin_provider),
+                )))
+            }
+            Self::Gpg => {
+                let Some(openpgp) = ctx.openpgp.clone() else {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "gpg protocol requires OpenPGP options",
+                    ));
+                };
+                Ok(Arc::new(GpgAgent::new(
+                    openpgp,
+                    ctx.idle_tracker.clone(),
+                    Arc::clone(&ctx.pin_provider),
+                    socket_name,
+                )))
+            }
+        }
+    }
+}
+
+/// Unix-domain socket paths to bind for each requested [`Protocol`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProtocolSockets(BTreeMap<Protocol, PathBuf>);
+
+impl ProtocolSockets {
+    /// Create an empty set of protocol sockets.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Builder-style insertion of a socket path for `protocol`.
+    #[must_use]
+    pub fn with(mut self, protocol: Protocol, path: impl Into<PathBuf>) -> Self {
+        self.0.insert(protocol, path.into());
+        self
+    }
+
+    /// Insert a socket path for `protocol`.
+    pub fn insert(&mut self, protocol: Protocol, path: impl Into<PathBuf>) -> Option<PathBuf> {
+        self.0.insert(protocol, path.into())
+    }
+
+    /// Returns `true` if no protocol sockets are configured.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Returns the set of enabled protocols.
+    #[must_use]
+    pub fn protocols(&self) -> BTreeSet<Protocol> {
+        self.0.keys().copied().collect()
+    }
+}
+
+/// A pre-bound Unix-domain socket listener with optional socket path metadata.
+#[derive(Debug)]
+pub struct ProtocolListener {
+    /// Pre-bound Unix-domain socket listener.
+    pub listener: UnixListener,
+    /// Optional socket path reported by protocols that need it (for example GPG `GETINFO socket_name`).
+    pub socket_name: Option<String>,
+}
+
+impl ProtocolListener {
+    /// Wrap a pre-bound [`UnixListener`] with no explicit socket name.
+    #[must_use]
+    pub const fn new(listener: UnixListener) -> Self {
+        Self {
+            listener,
+            socket_name: None,
+        }
+    }
+
+    /// Attach an explicit socket name to this listener.
+    #[must_use]
+    pub fn with_socket_name(mut self, name: impl Into<String>) -> Self {
+        self.socket_name = Some(name.into());
+        self
+    }
+
+    fn resolved_socket_name(&self) -> Option<String> {
+        self.socket_name.clone().or_else(|| {
+            self.listener
+                .local_addr()
+                .ok()
+                .and_then(|addr| addr.as_pathname().map(|p| p.to_string_lossy().into_owned()))
+        })
+    }
+}
+
+impl From<UnixListener> for ProtocolListener {
+    fn from(listener: UnixListener) -> Self {
+        Self::new(listener)
+    }
+}
+
+/// Pre-bound Unix-domain socket listeners for each requested [`Protocol`].
 #[derive(Debug, Default)]
-pub struct ProtocolListeners {
-    /// Optional pre-bound SSH agent Unix-domain socket listener.
-    pub ssh: Option<UnixListener>,
-    /// Optional pre-bound GPG agent (Assuan) Unix-domain socket listener.
-    pub gpg: Option<UnixListener>,
-    /// Optional socket path reported by GPG `GETINFO socket_name`.
-    pub gpg_socket_name: Option<String>,
+pub struct ProtocolListeners(BTreeMap<Protocol, ProtocolListener>);
+
+impl ProtocolListeners {
+    /// Create an empty set of protocol listeners.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Builder-style insertion of a listener for `protocol`.
+    #[must_use]
+    pub fn with(mut self, protocol: Protocol, listener: impl Into<ProtocolListener>) -> Self {
+        self.0.insert(protocol, listener.into());
+        self
+    }
+
+    /// Insert a listener for `protocol`.
+    pub fn insert(
+        &mut self,
+        protocol: Protocol,
+        listener: impl Into<ProtocolListener>,
+    ) -> Option<ProtocolListener> {
+        self.0.insert(protocol, listener.into())
+    }
+
+    /// Returns `true` if no protocol listeners are configured.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Returns the set of enabled protocols.
+    #[must_use]
+    pub fn protocols(&self) -> BTreeSet<Protocol> {
+        self.0.keys().copied().collect()
+    }
 }
 
 /// Configuration options for the PIV smart-card applet.
@@ -259,199 +484,146 @@ fn bind_unix_socket(path: &Path) -> Result<UnixListener, std::io::Error> {
     Ok(listener)
 }
 
-async fn disconnect_all(ssh_agent: Option<&SshAgent>, gpg_agent: Option<&GpgAgent>) {
-    if let Some(ssh) = ssh_agent {
-        ssh.disconnect().await;
-        ssh.clear_pin_cache();
-        ssh.clear_identity_cache();
+async fn disconnect_all(
+    agents: &[Arc<dyn ProtocolAgent>],
+    pin_provider: &dyn pinentry::PinProvider,
+) {
+    for agent in agents {
+        agent.reset_on_idle().await;
     }
-    if let Some(gpg) = gpg_agent {
-        gpg.disconnect().await;
-        gpg.clear_pin_cache();
-        gpg.clear_key_cache();
-    }
+    pin_provider.clear_cache();
 }
 
 async fn serve_protocols(
-    ssh: Option<(UnixListener, SshAgent)>,
-    gpg: Option<(UnixListener, GpgAgent)>,
+    servers: Vec<(UnixListener, Arc<dyn ProtocolAgent>)>,
 ) -> Result<(), std::io::Error> {
-    match (ssh, gpg) {
-        (Some((ssh_listener, ssh_agent)), Some((gpg_listener, gpg_agent))) => {
-            tokio::select! {
-                res = serve_ssh(ssh_listener, ssh_agent) => res,
-                res = serve_gpg(gpg_listener, gpg_agent) => res,
-            }
-        }
-        (Some((ssh_listener, ssh_agent)), None) => serve_ssh(ssh_listener, ssh_agent).await,
-        (None, Some((gpg_listener, gpg_agent))) => serve_gpg(gpg_listener, gpg_agent).await,
-        (None, None) => Err(std::io::Error::new(
+    if servers.is_empty() {
+        return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "at least one protocol listener (ssh or gpg) must be provided",
-        )),
+            "at least one protocol listener must be provided",
+        ));
     }
+
+    let mut join_set = JoinSet::new();
+    for (listener, agent) in servers {
+        join_set.spawn(agent.serve(listener));
+    }
+
+    let result = match join_set.join_next().await {
+        Some(Ok(res)) => res,
+        Some(Err(join_err)) => Err(std::io::Error::other(format!(
+            "protocol server task failed: {join_err}"
+        ))),
+        None => Ok(()),
+    };
+    join_set.abort_all();
+    result
 }
 
-/// Launch an SSH-only agent and bind it to the specified socket path.
-///
-/// For GPG or dual-protocol (SSH + GPG) operation, use [`run_protocols`].
-///
-/// # Errors
-///
-/// Returns an error if binding the socket fails or if the SSH agent raises an I/O error
-/// while serving connections.
-pub async fn run(socket_path: &Path, options: KeyroostAgentOptions) -> Result<(), std::io::Error> {
-    run_protocols(
-        ProtocolSockets {
-            ssh: Some(socket_path.to_path_buf()),
-            gpg: None,
-        },
-        options,
-    )
-    .await
-}
-
-/// Launch an SSH-only agent on an already-bound Unix-domain socket listener.
-///
-/// For GPG or dual-protocol (SSH + GPG) operation, use [`run_with_listeners`].
-///
-/// # Errors
-///
-/// Returns an error if the SSH agent raises an I/O error while serving connections.
-pub async fn run_with_listener(
-    listener: UnixListener,
-    options: KeyroostAgentOptions,
-) -> Result<(), std::io::Error> {
-    run_with_listeners(
-        ProtocolListeners {
-            ssh: Some(listener),
-            gpg: None,
-            gpg_socket_name: None,
-        },
-        options,
-    )
-    .await
-}
-
-/// Bind the requested protocol sockets (SSH, GPG, or both) and serve them concurrently.
+/// Bind the requested protocol sockets and serve them concurrently.
 ///
 /// Each bound socket is created with mode `0o600`. All active protocols share the same
-/// `OpenPGP` card session, PIN cache, pinentry integration, and idle timer.
+/// smart-card sessions, PIN cache, pinentry integration, and idle timer.
 ///
 /// # Errors
 ///
-/// Returns [`std::io::ErrorKind::InvalidInput`] if both `sockets.ssh` and `sockets.gpg` are `None`
-/// or if `sockets.gpg` is `Some` without `options.openpgp`, or any I/O error raised while binding
-/// sockets or serving connections.
+/// Returns [`std::io::ErrorKind::InvalidInput`] if `sockets` is empty or a requested protocol's
+/// required applet options are missing, or any I/O error raised while binding sockets or serving
+/// connections.
 pub async fn run_protocols(
     sockets: ProtocolSockets,
     options: KeyroostAgentOptions,
 ) -> Result<(), std::io::Error> {
-    if sockets.ssh.is_none() && sockets.gpg.is_none() {
+    if sockets.is_empty() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "at least one protocol socket (ssh or gpg) must be provided",
+            "at least one protocol socket must be provided",
         ));
     }
-    if sockets.gpg.is_some() && options.openpgp.is_none() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "GPG protocol requires OpenPGP options",
-        ));
+    for protocol in sockets.0.keys() {
+        protocol.validate_options(&options)?;
     }
 
-    let ssh = sockets
-        .ssh
-        .as_deref()
-        .map(bind_unix_socket)
-        .transpose()?;
-    let gpg_socket_name = sockets
-        .gpg
-        .as_ref()
-        .map(|path| path.to_string_lossy().into_owned());
-    let gpg = sockets
-        .gpg
-        .as_deref()
-        .map(bind_unix_socket)
-        .transpose()?;
+    let mut listeners = ProtocolListeners::new();
+    for (protocol, path) in sockets.0 {
+        let socket_name = path.to_string_lossy().into_owned();
+        let listener = bind_unix_socket(&path)?;
+        listeners.insert(
+            protocol,
+            ProtocolListener::new(listener).with_socket_name(socket_name),
+        );
+    }
 
-    run_with_listeners(
-        ProtocolListeners {
-            ssh,
-            gpg,
-            gpg_socket_name,
-        },
-        options,
-    )
-    .await
+    run_with_listeners(listeners, options).await
 }
 
 async fn run_with_idle_management(
-    ssh: Option<(UnixListener, SshAgent)>,
-    gpg: Option<(UnixListener, GpgAgent)>,
+    servers: Vec<(UnixListener, Arc<dyn ProtocolAgent>)>,
+    pin_provider: Arc<dyn pinentry::PinProvider>,
     idle_tracker: IdleTracker,
     active_timeout: Option<Duration>,
     exit_on_idle: bool,
 ) -> Result<(), std::io::Error> {
-    let ssh_agent = ssh.as_ref().map(|(_, agent)| agent.clone());
-    let gpg_agent = gpg.as_ref().map(|(_, agent)| agent.clone());
+    let agents: Arc<[Arc<dyn ProtocolAgent>]> =
+        servers.iter().map(|(_, agent)| Arc::clone(agent)).collect();
 
     let Some(timeout) = active_timeout else {
-        return serve_protocols(ssh, gpg).await;
+        return serve_protocols(servers).await;
     };
 
     if exit_on_idle {
-        let server = serve_protocols(ssh, gpg);
+        let server = serve_protocols(servers);
         return run_with_idle_exit(server, &idle_tracker, timeout, move || async move {
-            disconnect_all(ssh_agent.as_ref(), gpg_agent.as_ref()).await;
+            disconnect_all(&agents, pin_provider.as_ref()).await;
         })
         .await;
     }
 
-    let disconnect_ssh = ssh_agent.clone();
-    let disconnect_gpg = gpg_agent.clone();
+    let idle_agents = Arc::clone(&agents);
+    let idle_pin_provider = Arc::clone(&pin_provider);
     let _idle_guard = AbortOnDrop(tokio::spawn(run_idle_disconnect_loop(
         idle_tracker,
         timeout,
         move || {
-            let disconnect_ssh = disconnect_ssh.clone();
-            let disconnect_gpg = disconnect_gpg.clone();
+            let idle_agents = Arc::clone(&idle_agents);
+            let idle_pin_provider = Arc::clone(&idle_pin_provider);
             async move {
                 debug!(
                     ?timeout,
                     "idle timeout elapsed; disconnecting persistent session"
                 );
-                disconnect_all(disconnect_ssh.as_ref(), disconnect_gpg.as_ref()).await;
+                disconnect_all(&idle_agents, idle_pin_provider.as_ref()).await;
             }
         },
     )));
 
-    let result = serve_protocols(ssh, gpg).await;
-    disconnect_all(ssh_agent.as_ref(), gpg_agent.as_ref()).await;
+    let result = serve_protocols(servers).await;
+    disconnect_all(&agents, pin_provider.as_ref()).await;
     result
 }
 
-/// Serve the requested pre-bound protocol listeners (SSH, GPG, or both) concurrently.
+/// Serve the requested pre-bound protocol listeners concurrently.
 ///
-/// All active protocols share the same `OpenPGP` card session, PIN cache, pinentry
-/// integration, and idle timer. When `listeners.gpg_socket_name` is `None`, the GPG
-/// `GETINFO socket_name` response falls back to the listener's local socket path if
-/// available.
+/// All active protocols share the same smart-card sessions, PIN cache, pinentry
+/// integration, and idle timer. When a listener's `socket_name` is `None`, protocols
+/// that report it fall back to the listener's local socket path if available.
 ///
 /// # Errors
 ///
-/// Returns [`std::io::ErrorKind::InvalidInput`] if both `listeners.ssh` and `listeners.gpg` are
-/// `None` or if `listeners.gpg` is `Some` without `options.openpgp`, or any I/O error raised while
-/// serving connections.
+/// Returns [`std::io::ErrorKind::InvalidInput`] if `listeners` is empty or a requested protocol's
+/// required applet options are missing, or any I/O error raised while serving connections.
 pub async fn run_with_listeners(
     listeners: ProtocolListeners,
     options: KeyroostAgentOptions,
 ) -> Result<(), std::io::Error> {
-    if listeners.ssh.is_none() && listeners.gpg.is_none() {
+    if listeners.is_empty() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "at least one protocol listener (ssh or gpg) must be provided",
+            "at least one protocol listener must be provided",
         ));
+    }
+    for protocol in listeners.0.keys() {
+        protocol.validate_options(&options)?;
     }
 
     let KeyroostAgentOptions {
@@ -473,53 +645,28 @@ pub async fn run_with_listeners(
     };
     let idle_tracker = IdleTracker::new();
 
-    let piv_card = piv.map(|opts| {
-        PivCard::new(
-            opts.reader,
-            opts.slots,
-            Arc::clone(&pin_provider),
-            connection_mode,
-        )
-    });
-    let openpgp_card = openpgp.map(|opts| {
-        OpenPgpCard::new(opts.reader, Arc::clone(&pin_provider), connection_mode)
-    });
-
-    let ssh_agent = listeners.ssh.as_ref().map(|_| {
-        let mut backends: Vec<Arc<dyn SshBackend>> = Vec::new();
-        if let Some(piv) = piv_card {
-            backends.push(Arc::new(CachedSshBackend::new(piv)));
-        }
-        if let Some(openpgp) = openpgp_card.clone() {
-            backends.push(Arc::new(CachedSshBackend::new(openpgp)));
-        }
-        SshAgent::new(backends, idle_tracker.clone(), Arc::clone(&pin_provider))
-    });
-
-    let gpg_socket_name = listeners.gpg_socket_name.or_else(|| {
-        listeners.gpg.as_ref().and_then(|listener| {
-            listener
-                .local_addr()
-                .ok()
-                .and_then(|addr| addr.as_pathname().map(|p| p.to_string_lossy().into_owned()))
-        })
-    });
-    let gpg_agent = if listeners.gpg.is_some() {
-        let Some(openpgp_card) = openpgp_card else {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "GPG protocol requires OpenPGP options",
-            ));
-        };
-        Some(GpgAgent::new(
-            openpgp_card,
-            idle_tracker.clone(),
-            pin_provider,
-            gpg_socket_name,
-        ))
-    } else {
-        None
+    let ctx = AgentContext {
+        piv: piv.map(|opts| {
+            PivCard::new(
+                opts.reader,
+                opts.slots,
+                Arc::clone(&pin_provider),
+                connection_mode,
+            )
+        }),
+        openpgp: openpgp.map(|opts| {
+            OpenPgpCard::new(opts.reader, Arc::clone(&pin_provider), connection_mode)
+        }),
+        pin_provider: Arc::clone(&pin_provider),
+        idle_tracker: idle_tracker.clone(),
     };
+
+    let mut servers = Vec::with_capacity(listeners.0.len());
+    for (protocol, entry) in listeners.0 {
+        let socket_name = entry.resolved_socket_name();
+        let agent = protocol.build(&ctx, socket_name)?;
+        servers.push((entry.listener, agent));
+    }
 
     let active_timeout = if connection_mode == ConnectionMode::Persistent {
         idle_timeout.filter(|timeout| !timeout.is_zero())
@@ -528,8 +675,8 @@ pub async fn run_with_listeners(
     };
 
     run_with_idle_management(
-        listeners.ssh.zip(ssh_agent),
-        listeners.gpg.zip(gpg_agent),
+        servers,
+        pin_provider,
         idle_tracker,
         active_timeout,
         exit_on_idle,
@@ -540,8 +687,8 @@ pub async fn run_with_listeners(
 #[cfg(test)]
 mod tests {
     use super::{
-        ConnectionMode, KeyroostAgentOptions, OpenPgpOptions, ProtocolListeners, ProtocolSockets,
-        parse_duration, run_protocols, run_with_listener, run_with_listeners,
+        ConnectionMode, KeyroostAgentOptions, OpenPgpOptions, Protocol, ProtocolListener,
+        ProtocolListeners, ProtocolSockets, parse_duration, run_protocols, run_with_listeners,
     };
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
@@ -626,8 +773,8 @@ mod tests {
         });
 
         let start = Instant::now();
-        let result = run_with_listener(
-            listener,
+        let result = run_with_listeners(
+            ProtocolListeners::new().with(Protocol::Ssh, listener),
             KeyroostAgentOptions {
                 connection_mode: ConnectionMode::Persistent,
                 idle_timeout: Some(Duration::from_millis(80)),
@@ -670,10 +817,7 @@ mod tests {
         let _gpg_cleanup = RemoveFileOnDrop(gpg_path.clone());
 
         let err = run_protocols(
-            ProtocolSockets {
-                ssh: None,
-                gpg: Some(gpg_path.clone()),
-            },
+            ProtocolSockets::new().with(Protocol::Gpg, &gpg_path),
             KeyroostAgentOptions::default(),
         )
         .await
@@ -686,11 +830,7 @@ mod tests {
 
         let gpg_listener = UnixListener::bind(&gpg_path).unwrap();
         let err = run_with_listeners(
-            ProtocolListeners {
-                ssh: None,
-                gpg: Some(gpg_listener),
-                gpg_socket_name: None,
-            },
+            ProtocolListeners::new().with(Protocol::Gpg, gpg_listener),
             KeyroostAgentOptions::default(),
         )
         .await
@@ -770,11 +910,13 @@ mod tests {
 
         let start = Instant::now();
         let result = run_with_listeners(
-            ProtocolListeners {
-                ssh: Some(ssh_listener),
-                gpg: Some(gpg_listener),
-                gpg_socket_name: Some(gpg_path.to_string_lossy().into_owned()),
-            },
+            ProtocolListeners::new()
+                .with(Protocol::Ssh, ssh_listener)
+                .with(
+                    Protocol::Gpg,
+                    ProtocolListener::new(gpg_listener)
+                        .with_socket_name(gpg_path.to_string_lossy().into_owned()),
+                ),
             KeyroostAgentOptions {
                 openpgp: Some(OpenPgpOptions::new("mock-reader")),
                 connection_mode: ConnectionMode::Persistent,

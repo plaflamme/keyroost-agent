@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::os::unix::io::FromRawFd;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -5,7 +6,7 @@ use std::time::Duration;
 use clap::{Parser, ValueEnum};
 use keyroost_agent::{
     ConnectionMode, KeyroostAgentOptions, OpenPgpOptions, PinCacheStrategy, PivOptions, PivSlot,
-    ProtocolListeners, ProtocolSockets,
+    Protocol, ProtocolListeners, ProtocolSockets,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
@@ -69,99 +70,139 @@ fn harden_process_memory() {
 fn harden_process_memory() {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AppletProbe {
+    present: bool,
+    has_keys: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ReaderProbe {
+    piv: AppletProbe,
+    openpgp: AppletProbe,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ResolvedConfig {
     use_piv: bool,
     use_openpgp: bool,
     connection_mode: ConnectionMode,
 }
 
-#[expect(clippy::fn_params_excessive_bools, clippy::too_many_arguments)]
-fn resolve_config(
+fn resolve_applets(
     applet: AppletSelection,
-    connection: ConnectionSelection,
-    enable_ssh: bool,
-    enable_gpg: bool,
-    has_piv: bool,
-    has_openpgp: bool,
-    piv_has_identities: bool,
-    openpgp_has_identities: bool,
-) -> Result<ResolvedConfig, String> {
-    if !enable_ssh && !enable_gpg {
-        return Err("At least one protocol (SSH or GPG) must be enabled.".to_owned());
-    }
+    enabled: &BTreeSet<Protocol>,
+    probe: ReaderProbe,
+) -> Result<(bool, bool), String> {
+    let supports_piv = enabled.iter().any(|proto| proto.supported_applets().piv);
+    let supports_openpgp = enabled
+        .iter()
+        .any(|proto| proto.supported_applets().openpgp);
+    let requires_piv_proto = enabled
+        .iter()
+        .copied()
+        .find(|proto| proto.supported_applets().requires_piv());
+    let requires_openpgp_proto = enabled
+        .iter()
+        .copied()
+        .find(|proto| proto.supported_applets().requires_openpgp());
 
-    let (use_piv, use_openpgp) = match applet {
+    match applet {
         AppletSelection::Piv => {
-            if enable_gpg {
-                return Err(
-                    "GPG protocol requires the OpenPGP applet and cannot be used with --applet=piv."
-                        .to_owned(),
-                );
+            if let Some(proto) = requires_openpgp_proto {
+                return Err(format!(
+                    "{} protocol requires the OpenPGP applet and cannot be used with --applet=piv.",
+                    proto.name()
+                ));
             }
-            if !has_piv {
+            if !probe.piv.present {
                 return Err(
                     "PIV applet requested (--applet=piv), but no PIV applet was found on the reader."
                         .to_owned(),
                 );
             }
-            (true, false)
+            Ok((true, false))
         }
         AppletSelection::OpenPgp => {
-            if !has_openpgp {
+            if let Some(proto) = requires_piv_proto {
+                return Err(format!(
+                    "{} protocol requires the PIV applet and cannot be used with --applet=openpgp.",
+                    proto.name()
+                ));
+            }
+            if !probe.openpgp.present {
                 return Err(
                     "OpenPGP applet requested (--applet=openpgp), but no OpenPGP applet was found on the reader."
                         .to_owned(),
                 );
             }
-            (false, true)
+            Ok((false, true))
         }
-        AppletSelection::Both => match (has_piv, has_openpgp) {
-            (true, true) => (true, true),
-            (false, false) => {
-                return Err(
-                    "Both applets requested (--applet=both), but neither PIV nor OpenPGP applet was found on the reader."
-                        .to_owned(),
-                );
-            }
-            (false, true) => {
-                return Err(
-                    "Both applets requested (--applet=both), but no PIV applet was found on the reader."
-                        .to_owned(),
-                );
-            }
-            (true, false) => {
-                return Err(
-                    "Both applets requested (--applet=both), but no OpenPGP applet was found on the reader."
-                        .to_owned(),
-                );
-            }
+        AppletSelection::Both => match (probe.piv.present, probe.openpgp.present) {
+            (true, true) => Ok((true, true)),
+            (false, false) => Err(
+                "Both applets requested (--applet=both), but neither PIV nor OpenPGP applet was found on the reader."
+                    .to_owned(),
+            ),
+            (false, true) => Err(
+                "Both applets requested (--applet=both), but no PIV applet was found on the reader."
+                    .to_owned(),
+            ),
+            (true, false) => Err(
+                "Both applets requested (--applet=both), but no OpenPGP applet was found on the reader."
+                    .to_owned(),
+            ),
         },
         AppletSelection::Auto => {
-            if enable_gpg {
-                if !has_openpgp {
-                    return Err(
-                        "GPG protocol requires an OpenPGP applet, but no OpenPGP applet was found on the reader."
-                            .to_owned(),
-                    );
-                }
-                let use_piv = enable_ssh && has_piv && piv_has_identities;
-                (use_piv, true)
+            if let Some(proto) = requires_piv_proto
+                && !probe.piv.present
+            {
+                return Err(format!(
+                    "{} protocol requires a PIV applet, but no PIV applet was found on the reader.",
+                    proto.name()
+                ));
+            }
+            if let Some(proto) = requires_openpgp_proto
+                && !probe.openpgp.present
+            {
+                return Err(format!(
+                    "{} protocol requires an OpenPGP applet, but no OpenPGP applet was found on the reader.",
+                    proto.name()
+                ));
+            }
+
+            let use_piv = requires_piv_proto.is_some()
+                || (supports_piv && probe.piv.present && probe.piv.has_keys);
+            let use_openpgp = requires_openpgp_proto.is_some()
+                || (supports_openpgp && probe.openpgp.present && probe.openpgp.has_keys);
+
+            if use_piv || use_openpgp {
+                Ok((use_piv, use_openpgp))
             } else {
-                if !has_piv && !has_openpgp {
+                let fallback_piv = supports_piv && probe.piv.present;
+                let fallback_openpgp = supports_openpgp && probe.openpgp.present;
+                if !fallback_piv && !fallback_openpgp {
                     return Err("No PIV or OpenPGP applet found on the reader.".to_owned());
                 }
-                match (
-                    has_piv && piv_has_identities,
-                    has_openpgp && openpgp_has_identities,
-                ) {
-                    (true, false) => (true, false),
-                    (false, true) => (false, true),
-                    (true, true) => (true, true),
-                    (false, false) => (has_piv, has_openpgp),
-                }
+                Ok((fallback_piv, fallback_openpgp))
             }
         }
-    };
+    }
+}
+
+fn resolve_config(
+    applet: AppletSelection,
+    connection: ConnectionSelection,
+    enabled: &BTreeSet<Protocol>,
+    probe: ReaderProbe,
+) -> Result<ResolvedConfig, String> {
+    if enabled.is_empty() {
+        return Err(format!(
+            "At least one protocol ({}) must be enabled.",
+            supported_protocol_names()
+        ));
+    }
+
+    let (use_piv, use_openpgp) = resolve_applets(applet, enabled, probe)?;
 
     let both_active = use_piv && use_openpgp;
     let connection_mode = match connection {
@@ -270,28 +311,42 @@ struct Cli {
     pin_cache_max_ttl: Duration,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SystemdProtocol {
-    Ssh,
-    Gpg,
+impl Cli {
+    fn protocol_sockets(&self) -> ProtocolSockets {
+        let mut sockets = ProtocolSockets::new();
+        if let Some(path) = &self.ssh_socket {
+            sockets.insert(Protocol::Ssh, path);
+        }
+        if let Some(path) = &self.gpg_socket {
+            sockets.insert(Protocol::Gpg, path);
+        }
+        sockets
+    }
 }
 
-fn parse_systemd_fd_names(
-    fds: usize,
-    fd_names: Option<&str>,
-) -> Result<Vec<SystemdProtocol>, String> {
+fn supported_protocol_names() -> String {
+    Protocol::ALL
+        .iter()
+        .map(|proto| proto.name())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn parse_systemd_fd_names(fds: usize, fd_names: Option<&str>) -> Result<Vec<Protocol>, String> {
     if fds == 0 {
         return Ok(Vec::new());
     }
-    if fds > 2 {
+    let max_fds = Protocol::ALL.len();
+    if fds > max_fds {
         return Err(format!(
-            "Expected at most 2 systemd socket fds (ssh, gpg), got {fds}"
+            "Expected at most {max_fds} systemd socket fds ({}), got {fds}",
+            supported_protocol_names()
         ));
     }
 
     if fds == 1 {
         let Some(names) = fd_names.filter(|s| !s.is_empty()) else {
-            return Ok(vec![SystemdProtocol::Ssh]);
+            return Ok(vec![Protocol::Ssh]);
         };
         let parts: Vec<&str> = names.split(':').collect();
         if parts.len() != 1 {
@@ -300,18 +355,18 @@ fn parse_systemd_fd_names(
                 parts.len()
             ));
         }
-        return if parts[0].eq_ignore_ascii_case("gpg") {
-            Ok(vec![SystemdProtocol::Gpg])
-        } else {
-            // Treat "ssh" and any legacy single-unit name (e.g. "keyroost-agent.socket") as SSH.
-            Ok(vec![SystemdProtocol::Ssh])
-        };
+        // Treat known protocol names explicitly and any legacy single-unit name
+        // (e.g. "keyroost-agent.socket") as SSH.
+        return Ok(vec![
+            Protocol::from_name(parts[0]).unwrap_or(Protocol::Ssh),
+        ]);
     }
 
     let Some(names) = fd_names.filter(|s| !s.is_empty()) else {
-        return Err(
-            "LISTEN_FDNAMES is required when LISTEN_FDS=2 (expected 'ssh' and 'gpg')".to_owned(),
-        );
+        return Err(format!(
+            "LISTEN_FDNAMES is required when LISTEN_FDS={fds} (expected names from: {})",
+            supported_protocol_names()
+        ));
     };
     let parts: Vec<&str> = names.split(':').collect();
     if parts.len() != fds {
@@ -323,22 +378,16 @@ fn parse_systemd_fd_names(
 
     let mut protocols = Vec::with_capacity(fds);
     for part in parts {
-        let proto = if part.eq_ignore_ascii_case("ssh") {
-            SystemdProtocol::Ssh
-        } else if part.eq_ignore_ascii_case("gpg") {
-            SystemdProtocol::Gpg
-        } else {
+        let Some(proto) = Protocol::from_name(part) else {
             return Err(format!(
-                "Unrecognized systemd socket name '{part}' in LISTEN_FDNAMES (expected 'ssh' or 'gpg')"
+                "Unrecognized systemd socket name '{part}' in LISTEN_FDNAMES (expected one of: {})",
+                supported_protocol_names()
             ));
         };
         if protocols.contains(&proto) {
-            let name = match proto {
-                SystemdProtocol::Ssh => "ssh",
-                SystemdProtocol::Gpg => "gpg",
-            };
             return Err(format!(
-                "Duplicate systemd socket protocol '{name}' in LISTEN_FDNAMES"
+                "Duplicate systemd socket protocol '{}' in LISTEN_FDNAMES",
+                proto.name()
             ));
         }
         protocols.push(proto);
@@ -365,17 +414,14 @@ fn systemd_listeners() -> Result<Option<ProtocolListeners>, Box<dyn std::error::
     let fd_names = std::env::var("LISTEN_FDNAMES").ok();
     let protocols = parse_systemd_fd_names(fds, fd_names.as_deref())?;
 
-    let mut listeners = ProtocolListeners::default();
+    let mut listeners = ProtocolListeners::new();
     for (idx, proto) in protocols.into_iter().enumerate() {
         let raw_fd = 3 + i32::try_from(idx)?;
         // SAFETY: systemd passes socket-activated file descriptors starting at fd 3.
         let std_listener = unsafe { std::os::unix::net::UnixListener::from_raw_fd(raw_fd) };
         std_listener.set_nonblocking(true)?;
         let listener = tokio::net::UnixListener::from_std(std_listener)?;
-        match proto {
-            SystemdProtocol::Ssh => listeners.ssh = Some(listener),
-            SystemdProtocol::Gpg => listeners.gpg = Some(listener),
-        }
+        listeners.insert(proto, listener);
     }
 
     Ok(Some(listeners))
@@ -404,27 +450,70 @@ enum SocketSource {
     Systemd(ProtocolListeners),
 }
 
-fn resolve_socket_source(
-    ssh_socket: Option<PathBuf>,
-    gpg_socket: Option<PathBuf>,
-) -> Result<(SocketSource, bool, bool), Box<dyn std::error::Error>> {
-    if ssh_socket.is_some() || gpg_socket.is_some() {
-        let sockets = ProtocolSockets {
-            ssh: ssh_socket,
-            gpg: gpg_socket,
-        };
-        let enable_ssh = sockets.ssh.is_some();
-        let enable_gpg = sockets.gpg.is_some();
-        Ok((SocketSource::Cli(sockets), enable_ssh, enable_gpg))
+impl SocketSource {
+    fn enabled_protocols(&self) -> BTreeSet<Protocol> {
+        match self {
+            Self::Cli(sockets) => sockets.protocols(),
+            Self::Systemd(listeners) => listeners.protocols(),
+        }
+    }
+}
+
+fn resolve_socket_source(sockets: ProtocolSockets) -> Result<SocketSource, Box<dyn std::error::Error>> {
+    if !sockets.is_empty() {
+        Ok(SocketSource::Cli(sockets))
     } else if let Some(listeners) = systemd_listeners()? {
-        let enable_ssh = listeners.ssh.is_some();
-        let enable_gpg = listeners.gpg.is_some();
-        Ok((SocketSource::Systemd(listeners), enable_ssh, enable_gpg))
+        Ok(SocketSource::Systemd(listeners))
     } else {
         Err(
             "Either --ssh-socket, --gpg-socket, or systemd socket activation (LISTEN_FDS) is required."
                 .into(),
         )
+    }
+}
+
+fn probe_reader(
+    reader: &keyroost_transport::ReaderProbe,
+    applet: AppletSelection,
+    enabled: &BTreeSet<Protocol>,
+    piv_options: &PivOptions,
+    openpgp_options: &OpenPgpOptions,
+) -> ReaderProbe {
+    let supports_piv = enabled.iter().any(|proto| proto.supported_applets().piv);
+    let supports_openpgp = enabled
+        .iter()
+        .any(|proto| proto.supported_applets().openpgp);
+
+    let piv_has_keys = supports_piv
+        && reader.has_piv
+        && applet != AppletSelection::OpenPgp
+        && keyroost_agent::probe_piv_identities(piv_options).unwrap_or_else(|err| {
+            tracing::warn!("failed to probe PIV identities: {err}");
+            false
+        });
+
+    let openpgp_has_keys = supports_openpgp
+        && reader.has_openpgp
+        && applet != AppletSelection::Piv
+        && if enabled.contains(&Protocol::Gpg) {
+            keyroost_agent::probe_openpgp_gpg_keys(openpgp_options)
+        } else {
+            keyroost_agent::probe_openpgp_identities(openpgp_options)
+        }
+        .unwrap_or_else(|err| {
+            tracing::warn!("failed to probe OpenPGP keys: {err}");
+            false
+        });
+
+    ReaderProbe {
+        piv: AppletProbe {
+            present: reader.has_piv,
+            has_keys: piv_has_keys,
+        },
+        openpgp: AppletProbe {
+            present: reader.has_openpgp,
+            has_keys: openpgp_has_keys,
+        },
     }
 }
 
@@ -438,13 +527,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let pin_cache_strategy =
         resolve_pin_cache(opts.pin_cache, opts.pin_cache_ttl, opts.pin_cache_max_ttl)?;
-    let piv_slots = resolve_piv_slots(opts.applet, opts.piv_slots)?;
+    let piv_slots = resolve_piv_slots(opts.applet, opts.piv_slots.clone())?;
     if matches!(pin_cache_strategy, PinCacheStrategy::Memory { .. }) {
         harden_process_memory();
     }
 
-    let (source, enable_ssh, enable_gpg) = resolve_socket_source(opts.ssh_socket, opts.gpg_socket)?;
-
+    let source = resolve_socket_source(opts.protocol_sockets())?;
+    let enabled = source.enabled_protocols();
     let reader = select_reader(opts.reader.as_deref())?;
 
     let piv_options = PivOptions {
@@ -453,48 +542,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let openpgp_options = OpenPgpOptions::new(reader.reader_name.clone());
 
-    let piv_has_identities = enable_ssh
-        && reader.has_piv
-        && opts.applet != AppletSelection::OpenPgp
-        && keyroost_agent::probe_piv_identities(&piv_options).unwrap_or_else(|err| {
-            tracing::warn!("failed to probe PIV identities: {err}");
-            false
-        });
+    let probe = probe_reader(&reader, opts.applet, &enabled, &piv_options, &openpgp_options);
 
-    let openpgp_has_identities = reader.has_openpgp
-        && opts.applet != AppletSelection::Piv
-        && if enable_gpg {
-            keyroost_agent::probe_openpgp_gpg_keys(&openpgp_options)
-        } else {
-            keyroost_agent::probe_openpgp_identities(&openpgp_options)
-        }
-        .unwrap_or_else(|err| {
-            tracing::warn!("failed to probe OpenPGP keys: {err}");
-            false
-        });
-
-    if opts.applet == AppletSelection::Auto && !piv_has_identities && !openpgp_has_identities {
+    if opts.applet == AppletSelection::Auto && !probe.piv.has_keys && !probe.openpgp.has_keys {
         tracing::warn!(
             "no usable keys found on reader '{}'; keeping available applets",
             reader.reader_name
         );
     }
 
-    let resolved = resolve_config(
-        opts.applet,
-        opts.connection,
-        enable_ssh,
-        enable_gpg,
-        reader.has_piv,
-        reader.has_openpgp,
-        piv_has_identities,
-        openpgp_has_identities,
-    )?;
+    let resolved = resolve_config(opts.applet, opts.connection, &enabled, probe)?;
 
     tracing::info!(
         reader = %reader.reader_name,
-        ssh = enable_ssh,
-        gpg = enable_gpg,
+        protocols = ?enabled,
         piv = resolved.use_piv,
         piv_slots = ?piv_slots,
         openpgp = resolved.use_openpgp,
@@ -541,13 +602,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppletSelection, Cli, ConnectionSelection, PinCacheMode, ResolvedConfig, SystemdProtocol,
-        parse_systemd_fd_names, resolve_config, resolve_pin_cache, resolve_piv_slots,
+        AppletProbe, AppletSelection, Cli, ConnectionSelection, PinCacheMode, ReaderProbe,
+        ResolvedConfig, parse_systemd_fd_names, resolve_config, resolve_pin_cache,
+        resolve_piv_slots,
     };
     use clap::Parser;
-    use keyroost_agent::{ConnectionMode, PinCacheStrategy, PivSlot};
+    use keyroost_agent::{ConnectionMode, PinCacheStrategy, PivSlot, Protocol};
+    use std::collections::BTreeSet;
     use std::path::PathBuf;
     use std::time::Duration;
+
+    fn protocols(items: &[Protocol]) -> BTreeSet<Protocol> {
+        items.iter().copied().collect()
+    }
+
+    #[expect(clippy::fn_params_excessive_bools)]
+    fn reader_probe(
+        has_piv: bool,
+        has_openpgp: bool,
+        piv_has_keys: bool,
+        openpgp_has_keys: bool,
+    ) -> ReaderProbe {
+        ReaderProbe {
+            piv: AppletProbe {
+                present: has_piv,
+                has_keys: piv_has_keys,
+            },
+            openpgp: AppletProbe {
+                present: has_openpgp,
+                has_keys: openpgp_has_keys,
+            },
+        }
+    }
 
     #[expect(clippy::fn_params_excessive_bools)]
     fn resolve_ssh_only(
@@ -555,18 +641,14 @@ mod tests {
         connection: ConnectionSelection,
         has_piv: bool,
         has_openpgp: bool,
-        piv_has_identities: bool,
-        openpgp_has_identities: bool,
+        piv_has_keys: bool,
+        openpgp_has_keys: bool,
     ) -> Result<ResolvedConfig, String> {
         resolve_config(
             applet,
             connection,
-            true,
-            false,
-            has_piv,
-            has_openpgp,
-            piv_has_identities,
-            openpgp_has_identities,
+            &protocols(&[Protocol::Ssh]),
+            reader_probe(has_piv, has_openpgp, piv_has_keys, openpgp_has_keys),
         )
     }
 
@@ -615,49 +697,43 @@ mod tests {
         assert_eq!(parse_systemd_fd_names(0, None), Ok(vec![]));
 
         // Single FD: absent, empty, explicit ssh, or legacy single-unit name -> SSH.
-        assert_eq!(
-            parse_systemd_fd_names(1, None),
-            Ok(vec![SystemdProtocol::Ssh])
-        );
-        assert_eq!(
-            parse_systemd_fd_names(1, Some("")),
-            Ok(vec![SystemdProtocol::Ssh])
-        );
+        assert_eq!(parse_systemd_fd_names(1, None), Ok(vec![Protocol::Ssh]));
+        assert_eq!(parse_systemd_fd_names(1, Some("")), Ok(vec![Protocol::Ssh]));
         assert_eq!(
             parse_systemd_fd_names(1, Some("ssh")),
-            Ok(vec![SystemdProtocol::Ssh])
+            Ok(vec![Protocol::Ssh])
         );
         assert_eq!(
             parse_systemd_fd_names(1, Some("SSH")),
-            Ok(vec![SystemdProtocol::Ssh])
+            Ok(vec![Protocol::Ssh])
         );
         assert_eq!(
             parse_systemd_fd_names(1, Some("keyroost-agent.socket")),
-            Ok(vec![SystemdProtocol::Ssh])
+            Ok(vec![Protocol::Ssh])
         );
 
         // Single FD: gpg -> GPG.
         assert_eq!(
             parse_systemd_fd_names(1, Some("gpg")),
-            Ok(vec![SystemdProtocol::Gpg])
+            Ok(vec![Protocol::Gpg])
         );
         assert_eq!(
             parse_systemd_fd_names(1, Some("GPG")),
-            Ok(vec![SystemdProtocol::Gpg])
+            Ok(vec![Protocol::Gpg])
         );
 
         // Two FDs: both orders.
         assert_eq!(
             parse_systemd_fd_names(2, Some("ssh:gpg")),
-            Ok(vec![SystemdProtocol::Ssh, SystemdProtocol::Gpg])
+            Ok(vec![Protocol::Ssh, Protocol::Gpg])
         );
         assert_eq!(
             parse_systemd_fd_names(2, Some("gpg:ssh")),
-            Ok(vec![SystemdProtocol::Gpg, SystemdProtocol::Ssh])
+            Ok(vec![Protocol::Gpg, Protocol::Ssh])
         );
         assert_eq!(
             parse_systemd_fd_names(2, Some("GPG:SSH")),
-            Ok(vec![SystemdProtocol::Gpg, SystemdProtocol::Ssh])
+            Ok(vec![Protocol::Gpg, Protocol::Ssh])
         );
 
         // Error cases.
@@ -1264,30 +1340,23 @@ mod tests {
         let err = resolve_config(
             AppletSelection::Auto,
             ConnectionSelection::Auto,
-            false,
-            false,
-            true,
-            true,
-            true,
-            true,
+            &BTreeSet::new(),
+            reader_probe(true, true, true, true),
         )
         .unwrap_err();
-        assert!(err.contains("SSH") && err.contains("GPG"));
+        assert!(err.contains("ssh") && err.contains("gpg"));
     }
 
     #[test]
     fn resolve_config_gpg_only_matrix() {
+        let gpg_only = protocols(&[Protocol::Gpg]);
         // GPG-only + --applet=piv is always rejected.
         assert!(
             resolve_config(
                 AppletSelection::Piv,
                 ConnectionSelection::Auto,
-                false,
-                true,
-                true,
-                true,
-                true,
-                true,
+                &gpg_only,
+                reader_probe(true, true, true, true),
             )
             .is_err()
         );
@@ -1297,12 +1366,8 @@ mod tests {
             resolve_config(
                 AppletSelection::Auto,
                 ConnectionSelection::Auto,
-                false,
-                true,
-                true,
-                false,
-                true,
-                false,
+                &gpg_only,
+                reader_probe(true, false, true, false),
             )
             .is_err()
         );
@@ -1312,12 +1377,8 @@ mod tests {
             resolve_config(
                 AppletSelection::Auto,
                 ConnectionSelection::Auto,
-                false,
-                true,
-                true,
-                true,
-                true,
-                true,
+                &gpg_only,
+                reader_probe(true, true, true, true),
             ),
             Ok(ResolvedConfig {
                 use_piv: false,
@@ -1331,12 +1392,8 @@ mod tests {
             resolve_config(
                 AppletSelection::OpenPgp,
                 ConnectionSelection::Auto,
-                false,
-                true,
-                false,
-                true,
-                false,
-                false,
+                &gpg_only,
+                reader_probe(false, true, false, false),
             ),
             Ok(ResolvedConfig {
                 use_piv: false,
@@ -1348,17 +1405,14 @@ mod tests {
 
     #[test]
     fn resolve_config_dual_protocol_matrix() {
+        let dual = protocols(&[Protocol::Ssh, Protocol::Gpg]);
         // SSH + GPG + --applet=piv is rejected.
         assert!(
             resolve_config(
                 AppletSelection::Piv,
                 ConnectionSelection::Auto,
-                true,
-                true,
-                true,
-                true,
-                true,
-                true,
+                &dual,
+                reader_probe(true, true, true, true),
             )
             .is_err()
         );
@@ -1368,12 +1422,8 @@ mod tests {
             resolve_config(
                 AppletSelection::Auto,
                 ConnectionSelection::Auto,
-                true,
-                true,
-                true,
-                false,
-                true,
-                false,
+                &dual,
+                reader_probe(true, false, true, false),
             )
             .is_err()
         );
@@ -1383,12 +1433,8 @@ mod tests {
             resolve_config(
                 AppletSelection::Auto,
                 ConnectionSelection::Auto,
-                true,
-                true,
-                true,
-                true,
-                false,
-                true,
+                &dual,
+                reader_probe(true, true, false, true),
             ),
             Ok(ResolvedConfig {
                 use_piv: false,
@@ -1402,12 +1448,8 @@ mod tests {
             resolve_config(
                 AppletSelection::Auto,
                 ConnectionSelection::Auto,
-                true,
-                true,
-                true,
-                true,
-                true,
-                true,
+                &dual,
+                reader_probe(true, true, true, true),
             ),
             Ok(ResolvedConfig {
                 use_piv: true,
@@ -1421,12 +1463,8 @@ mod tests {
             resolve_config(
                 AppletSelection::Auto,
                 ConnectionSelection::Persistent,
-                true,
-                true,
-                true,
-                true,
-                true,
-                true,
+                &dual,
+                reader_probe(true, true, true, true),
             )
             .is_err()
         );
@@ -1436,12 +1474,8 @@ mod tests {
             resolve_config(
                 AppletSelection::OpenPgp,
                 ConnectionSelection::Auto,
-                true,
-                true,
-                true,
-                true,
-                true,
-                true,
+                &dual,
+                reader_probe(true, true, true, true),
             ),
             Ok(ResolvedConfig {
                 use_piv: false,
