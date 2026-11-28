@@ -172,6 +172,20 @@ where
         }
     }
 
+    emit_learn(ctx, writer, true, only_keypairinfo).await
+}
+
+/// Probe the card and optionally emit Assuan `S ...` status lines for `SCD LEARN` / `LEARN`.
+pub(super) async fn emit_learn<W, C>(
+    ctx: &ServerContext<C>,
+    writer: &mut W,
+    send_info: bool,
+    only_keypairinfo: bool,
+) -> Result<(), std::io::Error>
+where
+    W: AsyncWrite + Unpin,
+    C: GpgCardBackend,
+{
     let Some(status) = fetch_status(ctx, writer).await? else {
         return Ok(());
     };
@@ -184,22 +198,24 @@ where
         }
     };
 
-    let aid_hex = encode_hex_upper(&status.aid);
-    write_line(writer, &format!("S SERIALNO {aid_hex}")).await?;
-    write_line(writer, "S APPTYPE OPENPGP").await?;
+    if send_info {
+        let aid_hex = encode_hex_upper(&status.aid);
+        write_line(writer, &format!("S SERIALNO {aid_hex}")).await?;
+        write_line(writer, "S APPTYPE OPENPGP").await?;
 
-    if !only_keypairinfo {
-        write_line(writer, &format!("S EXTCAP {READ_ONLY_EXTCAP}")).await?;
-        emit_key_fprs(writer, &status).await?;
-        emit_key_attrs(writer, &status).await?;
-    }
+        if !only_keypairinfo {
+            write_line(writer, &format!("S EXTCAP {READ_ONLY_EXTCAP}")).await?;
+            emit_key_fprs(writer, &status).await?;
+            emit_key_attrs(writer, &status).await?;
+        }
 
-    emit_keypairinfo(writer, &keys).await?;
+        emit_keypairinfo(writer, &keys).await?;
 
-    if !only_keypairinfo {
-        emit_chv_status(writer, &status).await?;
-        if let Some(count) = status.signature_count {
-            write_line(writer, &format!("S SIG-COUNTER {count}")).await?;
+        if !only_keypairinfo {
+            emit_chv_status(writer, &status).await?;
+            if let Some(count) = status.signature_count {
+                write_line(writer, &format!("S SIG-COUNTER {count}")).await?;
+            }
         }
     }
 

@@ -294,6 +294,9 @@ where
         "SCD" => {
             scd::handle_scd(args, ctx, writer).await?;
         }
+        "LEARN" => {
+            handle_learn(args, ctx, writer).await?;
+        }
         _ => {
             send_err(writer, GPG_ERR_UNKNOWN_COMMAND, "Unknown command").await?;
         }
@@ -334,6 +337,34 @@ async fn handle_option<W: AsyncWrite + Unpin>(
     }
 
     write_line(writer, "OK").await
+}
+
+async fn handle_learn<W: AsyncWrite + Unpin, C: GpgCardBackend>(
+    args: &str,
+    ctx: &ServerContext<C>,
+    writer: &mut W,
+) -> Result<(), std::io::Error> {
+    let mut send_info = false;
+    let mut force = false;
+    let mut only_keypairinfo = false;
+
+    for token in args.split_whitespace() {
+        match token {
+            "--sendinfo" => send_info = true,
+            "--force" => force = true,
+            "--keypairinfo" => only_keypairinfo = true,
+            t if t.starts_with("--") => {}
+            _ => {
+                return send_err(writer, GPG_ERR_INV_DATA, "Unexpected argument to LEARN").await;
+            }
+        }
+    }
+
+    if force {
+        ctx.key_cache.clear();
+    }
+
+    scd::emit_learn(ctx, writer, send_info, only_keypairinfo).await
 }
 
 async fn handle_getinfo<W: AsyncWrite + Unpin, C>(
@@ -1717,6 +1748,41 @@ mod tests {
         assert!(term.starts_with(&format!(
             "ERR {} ",
             gpg_err_make(GPG_ERR_SOURCE_GPGAGENT, GPG_ERR_UNKNOWN_COMMAND)
+        )));
+
+        let (_, _, term) = client.command("BYE").await;
+        assert_eq!(term, "OK closing connection");
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn learn_command_respects_sendinfo_and_force() {
+        let (sig_info, _) = ed25519_key_info(KeyCrt::Sign, 42);
+        let card = MockCard::new(vec![sig_info]);
+
+        let (mut client, handle) = spawn_server(
+            card.clone(),
+            IdleTracker::new(),
+            None,
+            GpgKeyCache::new(),
+            None,
+        )
+        .await;
+
+        let (status, _, term) = client.command("LEARN").await;
+        assert_eq!(term, "OK");
+        assert!(status.is_empty());
+
+        let (status, _, term) = client.command("LEARN --sendinfo --force").await;
+        assert_eq!(term, "OK");
+        assert!(status.iter().any(|line| line.starts_with("S SERIALNO ")));
+        assert!(status.iter().any(|line| line == "S APPTYPE OPENPGP"));
+        assert!(status.iter().any(|line| line.starts_with("S KEYPAIRINFO ")));
+
+        let (_, _, term) = client.command("LEARN unexpected").await;
+        assert!(term.starts_with(&format!(
+            "ERR {} ",
+            gpg_err_make(GPG_ERR_SOURCE_GPGAGENT, GPG_ERR_INV_DATA)
         )));
 
         let (_, _, term) = client.command("BYE").await;
