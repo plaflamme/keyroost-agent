@@ -165,6 +165,26 @@
     "nix-darwin": {
       "inputs": {
         "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1795747999,
+        "narHash": "sha256-VTPsIOYem/zQCO1QF3cpa4pLg2EoexjX5R1u3fs3L4k=",
+        "owner": "nix-darwin",
+        "repo": "nix-darwin",
+        "rev": "594c680c429be020d7130cc2b17d43c4760d17c7",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nix-darwin",
+        "repo": "nix-darwin",
+        "type": "github"
+      }
+    },
+    "nix-darwin_2": {
+      "inputs": {
+        "nixpkgs": [
           "sftcrd",
           "nixpkgs"
         ]
@@ -313,6 +333,7 @@
         "flake-parts": "flake-parts",
         "home-manager": "home-manager",
         "keyroost": "keyroost",
+        "nix-darwin": "nix-darwin",
         "nixpkgs": "nixpkgs_2",
         "rust-flake": "rust-flake",
         "rust-overlay": "rust-overlay",
@@ -414,7 +435,7 @@
       "inputs": {
         "flake-parts": "flake-parts_3",
         "keyroost": "keyroost_2",
-        "nix-darwin": "nix-darwin",
+        "nix-darwin": "nix-darwin_2",
         "nixpkgs": "nixpkgs_4",
         "rust-flake": "rust-flake_2",
         "rust-overlay": "rust-overlay_2"
