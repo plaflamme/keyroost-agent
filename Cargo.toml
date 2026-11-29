@@ -31,6 +31,7 @@ tracing-subscriber = "0.3"
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libsystemd = "0.7"
 prctl = "1"
 
 [lints.clippy]

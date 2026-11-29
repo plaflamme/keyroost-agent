@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
-use std::os::unix::io::FromRawFd;
+#[cfg(target_os = "linux")]
+use std::os::unix::io::{FromRawFd, IntoRawFd};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -337,6 +338,7 @@ impl Cli {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn supported_protocol_names() -> String {
     Protocol::ALL
         .iter()
@@ -345,97 +347,72 @@ fn supported_protocol_names() -> String {
         .join(", ")
 }
 
-fn parse_systemd_fd_names(fds: usize, fd_names: Option<&str>) -> Result<Vec<Protocol>, String> {
-    if fds == 0 {
-        return Ok(Vec::new());
-    }
-    let max_fds = Protocol::ALL.len();
-    if fds > max_fds {
+#[cfg(any(target_os = "linux", test))]
+fn resolve_systemd_protocol(name: &str) -> Result<Protocol, String> {
+    if name.is_empty() {
         return Err(format!(
-            "Expected at most {max_fds} systemd socket fds ({}), got {fds}",
+            "Unnamed systemd socket in LISTEN_FDNAMES; set FileDescriptorName to one of: {}",
             supported_protocol_names()
         ));
     }
-
-    if fds == 1 {
-        let Some(names) = fd_names.filter(|s| !s.is_empty()) else {
-            return Ok(vec![Protocol::Ssh]);
-        };
-        let parts: Vec<&str> = names.split(':').collect();
-        if parts.len() != 1 {
-            return Err(format!(
-                "LISTEN_FDNAMES has {} entries, but LISTEN_FDS={fds}",
-                parts.len()
-            ));
-        }
-        // Treat known protocol names explicitly and any legacy single-unit name
-        // (e.g. "keyroost-agent.socket") as SSH.
-        return Ok(vec![Protocol::from_name(parts[0]).unwrap_or(Protocol::Ssh)]);
-    }
-
-    let Some(names) = fd_names.filter(|s| !s.is_empty()) else {
-        return Err(format!(
-            "LISTEN_FDNAMES is required when LISTEN_FDS={fds} (expected names from: {})",
+    Protocol::from_name(name).ok_or_else(|| {
+        format!(
+            "Unrecognized systemd socket name '{name}' in LISTEN_FDNAMES; set FileDescriptorName to one of: {}",
             supported_protocol_names()
-        ));
-    };
-    let parts: Vec<&str> = names.split(':').collect();
-    if parts.len() != fds {
-        return Err(format!(
-            "LISTEN_FDNAMES has {} entries, but LISTEN_FDS={fds}",
-            parts.len()
-        ));
-    }
-
-    let mut protocols = Vec::with_capacity(fds);
-    for part in parts {
-        let Some(proto) = Protocol::from_name(part) else {
-            return Err(format!(
-                "Unrecognized systemd socket name '{part}' in LISTEN_FDNAMES (expected one of: {})",
-                supported_protocol_names()
-            ));
-        };
-        if protocols.contains(&proto) {
-            return Err(format!(
-                "Duplicate systemd socket protocol '{}' in LISTEN_FDNAMES",
-                proto.name()
-            ));
-        }
-        protocols.push(proto);
-    }
-
-    Ok(protocols)
+        )
+    })
 }
 
+#[cfg(target_os = "linux")]
 fn systemd_listeners() -> Result<Option<ProtocolListeners>, Box<dyn std::error::Error>> {
-    let Ok(fds) = std::env::var("LISTEN_FDS") else {
+    use libsystemd::activation::{IsType as _, receive_descriptors_with_names};
+
+    let descriptors = receive_descriptors_with_names(true)?;
+    if descriptors.is_empty() {
         return Ok(None);
-    };
-    let fds: usize = fds.parse()?;
-    if fds == 0 {
-        return Ok(None);
-    }
-    if let Ok(pid) = std::env::var("LISTEN_PID") {
-        let pid: u32 = pid.parse()?;
-        if pid != std::process::id() {
-            return Ok(None);
-        }
     }
 
-    let fd_names = std::env::var("LISTEN_FDNAMES").ok();
-    let protocols = parse_systemd_fd_names(fds, fd_names.as_deref())?;
+    let max_fds = Protocol::ALL.len();
+    if descriptors.len() > max_fds {
+        return Err(format!(
+            "Expected at most {max_fds} systemd socket fds ({}), got {}",
+            supported_protocol_names(),
+            descriptors.len()
+        )
+        .into());
+    }
 
     let mut listeners = ProtocolListeners::new();
-    for (idx, proto) in protocols.into_iter().enumerate() {
-        let raw_fd = 3 + i32::try_from(idx)?;
-        // SAFETY: systemd passes socket-activated file descriptors starting at fd 3.
+    for (fd, name) in descriptors {
+        let proto = resolve_systemd_protocol(&name)?;
+        if !fd.is_unix() {
+            return Err(format!(
+                "Expected Unix-domain socket for systemd fd '{name}' (protocol '{}')",
+                proto.name()
+            )
+            .into());
+        }
+        let raw_fd = fd.into_raw_fd();
+        // SAFETY: `receive_descriptors_with_names` validated and transferred
+        // ownership of this `PF_UNIX` file descriptor.
         let std_listener = unsafe { std::os::unix::net::UnixListener::from_raw_fd(raw_fd) };
         std_listener.set_nonblocking(true)?;
         let listener = tokio::net::UnixListener::from_std(std_listener)?;
-        listeners.insert(proto, listener);
+        if listeners.insert(proto, listener).is_some() {
+            return Err(format!(
+                "Duplicate systemd socket protocol '{}' in LISTEN_FDNAMES",
+                proto.name()
+            )
+            .into());
+        }
     }
 
     Ok(Some(listeners))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn systemd_listeners() -> Result<Option<ProtocolListeners>, Box<dyn std::error::Error>> {
+    Ok(None)
 }
 
 fn select_reader(
@@ -623,8 +600,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::{
         AppletProbe, AppletSelection, Cli, ConnectionSelection, PinCacheMode, ReaderProbe,
-        ResolvedConfig, parse_systemd_fd_names, resolve_config, resolve_pin_cache,
-        resolve_piv_slots,
+        ResolvedConfig, resolve_config, resolve_pin_cache, resolve_piv_slots,
+        resolve_systemd_protocol,
     };
     use clap::Parser;
     use keyroost_agent::{ConnectionMode, PinCacheStrategy, PivSlot, Protocol};
@@ -728,58 +705,22 @@ mod tests {
     }
 
     #[test]
-    fn parse_systemd_fd_names_handles_single_dual_legacy_and_errors() {
-        assert_eq!(parse_systemd_fd_names(0, None), Ok(vec![]));
+    fn resolve_systemd_protocol_validates_names() {
+        assert_eq!(resolve_systemd_protocol("ssh"), Ok(Protocol::Ssh));
+        assert_eq!(resolve_systemd_protocol("SSH"), Ok(Protocol::Ssh));
+        assert_eq!(resolve_systemd_protocol("gpg"), Ok(Protocol::Gpg));
+        assert_eq!(resolve_systemd_protocol("GPG"), Ok(Protocol::Gpg));
 
-        // Single FD: absent, empty, explicit ssh, or legacy single-unit name -> SSH.
-        assert_eq!(parse_systemd_fd_names(1, None), Ok(vec![Protocol::Ssh]));
-        assert_eq!(parse_systemd_fd_names(1, Some("")), Ok(vec![Protocol::Ssh]));
-        assert_eq!(
-            parse_systemd_fd_names(1, Some("ssh")),
-            Ok(vec![Protocol::Ssh])
-        );
-        assert_eq!(
-            parse_systemd_fd_names(1, Some("SSH")),
-            Ok(vec![Protocol::Ssh])
-        );
-        assert_eq!(
-            parse_systemd_fd_names(1, Some("keyroost-agent.socket")),
-            Ok(vec![Protocol::Ssh])
-        );
+        let empty_err = resolve_systemd_protocol("").unwrap_err();
+        assert!(empty_err.contains("FileDescriptorName"));
+        assert!(empty_err.contains("ssh, gpg"));
 
-        // Single FD: gpg -> GPG.
-        assert_eq!(
-            parse_systemd_fd_names(1, Some("gpg")),
-            Ok(vec![Protocol::Gpg])
-        );
-        assert_eq!(
-            parse_systemd_fd_names(1, Some("GPG")),
-            Ok(vec![Protocol::Gpg])
-        );
+        let unit_err = resolve_systemd_protocol("keyroost-agent.socket").unwrap_err();
+        assert!(unit_err.contains("FileDescriptorName"));
+        assert!(unit_err.contains("ssh, gpg"));
 
-        // Two FDs: both orders.
-        assert_eq!(
-            parse_systemd_fd_names(2, Some("ssh:gpg")),
-            Ok(vec![Protocol::Ssh, Protocol::Gpg])
-        );
-        assert_eq!(
-            parse_systemd_fd_names(2, Some("gpg:ssh")),
-            Ok(vec![Protocol::Gpg, Protocol::Ssh])
-        );
-        assert_eq!(
-            parse_systemd_fd_names(2, Some("GPG:SSH")),
-            Ok(vec![Protocol::Gpg, Protocol::Ssh])
-        );
-
-        // Error cases.
-        assert!(parse_systemd_fd_names(3, Some("ssh:gpg:extra")).is_err());
-        assert!(parse_systemd_fd_names(2, None).is_err());
-        assert!(parse_systemd_fd_names(2, Some("")).is_err());
-        assert!(parse_systemd_fd_names(2, Some("ssh")).is_err());
-        assert!(parse_systemd_fd_names(1, Some("ssh:gpg")).is_err());
-        assert!(parse_systemd_fd_names(2, Some("ssh:ssh")).is_err());
-        assert!(parse_systemd_fd_names(2, Some("gpg:gpg")).is_err());
-        assert!(parse_systemd_fd_names(2, Some("ssh:other")).is_err());
+        let other_err = resolve_systemd_protocol("other").unwrap_err();
+        assert!(other_err.contains("FileDescriptorName"));
     }
 
     #[test]

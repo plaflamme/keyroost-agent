@@ -109,10 +109,7 @@ cargo run -- --ssh-socket /tmp/keyroost-ssh.sock
 
 ### Systemd Socket Activation
 
-When neither `--ssh-socket` nor `--gpg-socket` is passed, `keyroost-agent` reads pre-bound sockets from systemd's `LISTEN_FDS`, `LISTEN_PID`, and `LISTEN_FDNAMES` environment variables:
-
-- **Single socket (`LISTEN_FDS=1`)**: `LISTEN_FDNAMES=gpg` binds the GPG protocol; `LISTEN_FDNAMES=ssh` (or an unset/legacy unit name) binds the SSH protocol.
-- **Multi-socket (`LISTEN_FDS=2`)**: `LISTEN_FDNAMES` must name both sockets using `ssh` and `gpg` (e.g. `LISTEN_FDNAMES=ssh:gpg` or `LISTEN_FDNAMES=gpg:ssh`), corresponding to `FileDescriptorName=ssh` and `FileDescriptorName=gpg` in the socket units.
+When neither `--ssh-socket` nor `--gpg-socket` is passed, `keyroost-agent` reads pre-bound sockets from systemd's `LISTEN_FDS`, `LISTEN_PID`, and `LISTEN_FDNAMES` environment variables. Each socket descriptor must be named `ssh` or `gpg` via `LISTEN_FDNAMES` (corresponding to `FileDescriptorName=ssh` and `FileDescriptorName=gpg` in the socket units, e.g. `LISTEN_FDNAMES=ssh`, `LISTEN_FDNAMES=gpg`, or `LISTEN_FDNAMES=ssh:gpg`).
 
 The Home Manager module configures `keyroost-agent-ssh.socket` (`FileDescriptorName=ssh`) and `keyroost-agent-gpg.socket` (`FileDescriptorName=gpg`) targeting `keyroost-agent.service` automatically.
 
