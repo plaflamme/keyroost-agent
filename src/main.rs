@@ -257,12 +257,25 @@ struct Cli {
     verbosity: clap_verbosity_flag::Verbosity,
 
     /// Bind the SSH agent to the specified Unix-domain socket.
-    #[arg(short = 's', long = "ssh-socket", alias = "socket", value_name = "PATH")]
+    #[arg(
+        short = 's',
+        long = "ssh-socket",
+        alias = "socket",
+        value_name = "PATH"
+    )]
     ssh_socket: Option<PathBuf>,
 
     /// Bind the GPG agent to the specified Unix-domain socket.
     #[arg(long = "gpg-socket", value_name = "PATH")]
     gpg_socket: Option<PathBuf>,
+
+    /// Version reported by the GPG agent for `GETINFO version` and `SCD GETINFO version` (e.g. 2.4.9)
+    #[arg(
+        long = "gpg-version",
+        value_name = "VERSION",
+        value_parser = keyroost_agent::parse_gpg_version
+    )]
+    gpg_version: Option<String>,
 
     /// Smart-card reader whose name contains this text (case-insensitive)
     #[arg(short = 'r', long)]
@@ -357,9 +370,7 @@ fn parse_systemd_fd_names(fds: usize, fd_names: Option<&str>) -> Result<Vec<Prot
         }
         // Treat known protocol names explicitly and any legacy single-unit name
         // (e.g. "keyroost-agent.socket") as SSH.
-        return Ok(vec![
-            Protocol::from_name(parts[0]).unwrap_or(Protocol::Ssh),
-        ]);
+        return Ok(vec![Protocol::from_name(parts[0]).unwrap_or(Protocol::Ssh)]);
     }
 
     let Some(names) = fd_names.filter(|s| !s.is_empty()) else {
@@ -459,7 +470,9 @@ impl SocketSource {
     }
 }
 
-fn resolve_socket_source(sockets: ProtocolSockets) -> Result<SocketSource, Box<dyn std::error::Error>> {
+fn resolve_socket_source(
+    sockets: ProtocolSockets,
+) -> Result<SocketSource, Box<dyn std::error::Error>> {
     if !sockets.is_empty() {
         Ok(SocketSource::Cli(sockets))
     } else if let Some(listeners) = systemd_listeners()? {
@@ -542,7 +555,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let openpgp_options = OpenPgpOptions::new(reader.reader_name.clone());
 
-    let probe = probe_reader(&reader, opts.applet, &enabled, &piv_options, &openpgp_options);
+    let probe = probe_reader(
+        &reader,
+        opts.applet,
+        &enabled,
+        &piv_options,
+        &openpgp_options,
+    );
 
     if opts.applet == AppletSelection::Auto && !probe.piv.has_keys && !probe.openpgp.has_keys {
         tracing::warn!(
@@ -578,6 +597,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         idle_timeout: (!opts.idle_timeout.is_zero()).then_some(opts.idle_timeout),
         exit_on_idle: false,
         pin_cache: pin_cache_strategy,
+        gpg_version: opts.gpg_version,
     };
 
     match source {
@@ -690,6 +710,23 @@ mod tests {
         .unwrap();
         assert_eq!(both.ssh_socket, Some(PathBuf::from("/tmp/ssh.sock")));
         assert_eq!(both.gpg_socket, Some(PathBuf::from("/tmp/gpg.sock")));
+    }
+
+    #[test]
+    fn cli_parses_gpg_version_and_rejects_invalid() {
+        let default_cli = Cli::try_parse_from(["keyroost-agent"]).unwrap();
+        assert_eq!(default_cli.gpg_version, None);
+
+        let custom =
+            Cli::try_parse_from(["keyroost-agent", "--gpg-version", "2.4.9"]).unwrap();
+        assert_eq!(custom.gpg_version.as_deref(), Some("2.4.9"));
+
+        let beta =
+            Cli::try_parse_from(["keyroost-agent", "--gpg-version=2.5.1-beta1"]).unwrap();
+        assert_eq!(beta.gpg_version.as_deref(), Some("2.5.1-beta1"));
+
+        assert!(Cli::try_parse_from(["keyroost-agent", "--gpg-version", "2.4"]).is_err());
+        assert!(Cli::try_parse_from(["keyroost-agent", "--gpg-version", ""]).is_err());
     }
 
     #[test]

@@ -125,7 +125,7 @@ impl GpgCardBackend for OpenPgpCard {
     }
 }
 
-pub(crate) use server::GPG_OPENPGP_SLOTS;
+pub(crate) use server::{DEFAULT_AGENT_VERSION, GPG_OPENPGP_SLOTS};
 
 #[derive(Clone)]
 pub(crate) struct GpgAgent {
@@ -134,6 +134,7 @@ pub(crate) struct GpgAgent {
     pin_provider: Arc<dyn PinProvider>,
     key_cache: GpgKeyCache,
     socket_name: Option<String>,
+    version: String,
 }
 
 impl GpgAgent {
@@ -142,6 +143,7 @@ impl GpgAgent {
         idle_tracker: IdleTracker,
         pin_provider: Arc<dyn PinProvider>,
         socket_name: Option<String>,
+        version: String,
     ) -> Self {
         Self {
             openpgp,
@@ -149,6 +151,7 @@ impl GpgAgent {
             pin_provider,
             key_cache: GpgKeyCache::new(),
             socket_name,
+            version,
         }
     }
 
@@ -187,6 +190,7 @@ pub(crate) async fn serve(listener: UnixListener, agent: GpgAgent) -> Result<(),
                 conn_agent.pin_provider,
                 conn_agent.key_cache,
                 conn_agent.socket_name,
+                conn_agent.version,
             )
             .await
             {

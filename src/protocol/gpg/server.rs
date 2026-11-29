@@ -29,8 +29,8 @@ use crate::{
 
 pub(crate) const GPG_OPENPGP_SLOTS: [KeyCrt; 3] = [KeyCrt::Sign, KeyCrt::Decrypt, KeyCrt::Auth];
 
-/// Reported `gpg-agent` version for `GETINFO version` (`GnuPG` parses `major.minor.micro`).
-pub(super) const AGENT_VERSION: &str = "2.4.0";
+/// Default reported `gpg-agent` version for `GETINFO version` (`GnuPG` parses `major.minor.micro`).
+pub(crate) const DEFAULT_AGENT_VERSION: &str = "2.4.9";
 
 /// Maximum encoded bytes per `D ` line (`"D "` + payload + `"\n"` <= `MAX_LINE_LEN`).
 const MAX_DATA_LINE_PAYLOAD: usize = MAX_LINE_LEN - 4;
@@ -153,6 +153,7 @@ pub(super) struct ServerContext<C> {
     pub(super) pin_provider: Arc<dyn PinProvider>,
     pub(super) key_cache: GpgKeyCache,
     pub(super) socket_name: Option<String>,
+    pub(super) version: String,
 }
 
 enum LineRead {
@@ -175,6 +176,7 @@ pub(super) async fn serve_connection<S, C>(
     pin_provider: Arc<dyn PinProvider>,
     key_cache: GpgKeyCache,
     socket_name: Option<String>,
+    version: String,
 ) -> Result<(), std::io::Error>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -189,6 +191,7 @@ where
         pin_provider,
         key_cache,
         socket_name,
+        version,
     };
     let mut state = ConnectionState::default();
 
@@ -380,7 +383,7 @@ async fn handle_getinfo<W: AsyncWrite + Unpin, C>(
 
     match subcmd.to_ascii_lowercase().as_str() {
         "version" => {
-            send_data_bytes(writer, AGENT_VERSION.as_bytes()).await?;
+            send_data_bytes(writer, ctx.version.as_bytes()).await?;
             write_line(writer, "OK").await
         }
         "pid" => {
@@ -1670,6 +1673,7 @@ mod tests {
         pin_provider: Option<Arc<dyn PinProvider>>,
         key_cache: GpgKeyCache,
         socket_name: Option<String>,
+        version: String,
     ) -> (TestClient, tokio::task::JoinHandle<()>) {
         let pin_provider = pin_provider
             .unwrap_or_else(|| Arc::new(DirectPinProvider::new(SystemPinentry::default())));
@@ -1682,6 +1686,7 @@ mod tests {
                 pin_provider,
                 key_cache,
                 socket_name,
+                version,
             )
             .await;
         });
@@ -1696,6 +1701,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn getinfo_version_reports_configured_version() {
+        let (mut client, handle) = spawn_server(
+            MockCard::new(vec![]),
+            IdleTracker::new(),
+            None,
+            GpgKeyCache::new(),
+            None,
+            "2.5.1".to_owned(),
+        )
+        .await;
+
+        let (_, data, term) = client.command("GETINFO version").await;
+        assert_eq!(term, "OK");
+        assert_eq!(data, b"2.5.1");
+
+        let (_, _, term) = client.command("BYE").await;
+        assert!(term.starts_with("OK"));
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn session_commands_getinfo_option_and_comments() {
         let (mut client, handle) = spawn_server(
             MockCard::new(vec![]),
@@ -1703,6 +1729,7 @@ mod tests {
             None,
             GpgKeyCache::new(),
             Some("/run/user/1000/S.gpg-agent".to_owned()),
+            DEFAULT_AGENT_VERSION.to_owned(),
         )
         .await;
 
@@ -1715,7 +1742,7 @@ mod tests {
 
         let (_, data, term) = client.command("GETINFO version").await;
         assert_eq!(term, "OK");
-        assert_eq!(data, b"2.4.0");
+        assert_eq!(data, b"2.4.9");
 
         let (_, data, term) = client.command("GETINFO pid").await;
         assert_eq!(term, "OK");
@@ -1766,6 +1793,7 @@ mod tests {
             None,
             GpgKeyCache::new(),
             None,
+            DEFAULT_AGENT_VERSION.to_owned(),
         )
         .await;
 
@@ -1802,6 +1830,7 @@ mod tests {
             None,
             GpgKeyCache::new(),
             None,
+            DEFAULT_AGENT_VERSION.to_owned(),
         )
         .await;
 
@@ -1848,6 +1877,7 @@ mod tests {
             None,
             GpgKeyCache::new(),
             None,
+            DEFAULT_AGENT_VERSION.to_owned(),
         )
         .await;
 
@@ -1912,6 +1942,7 @@ mod tests {
             None,
             GpgKeyCache::new(),
             None,
+            DEFAULT_AGENT_VERSION.to_owned(),
         )
         .await;
 
@@ -2007,6 +2038,7 @@ mod tests {
             None,
             GpgKeyCache::new(),
             None,
+            DEFAULT_AGENT_VERSION.to_owned(),
         )
         .await;
 
@@ -2063,6 +2095,7 @@ mod tests {
             None,
             GpgKeyCache::new(),
             None,
+            DEFAULT_AGENT_VERSION.to_owned(),
         )
         .await;
 
@@ -2119,6 +2152,7 @@ mod tests {
             Some(Arc::clone(&pin_provider) as Arc<dyn PinProvider>),
             key_cache.clone(),
             None,
+            DEFAULT_AGENT_VERSION.to_owned(),
         )
         .await;
 
@@ -2170,6 +2204,7 @@ mod tests {
             None,
             GpgKeyCache::new(),
             None,
+            DEFAULT_AGENT_VERSION.to_owned(),
         )
         .await;
 
@@ -2229,6 +2264,7 @@ mod tests {
             None,
             key_cache.clone(),
             None,
+            DEFAULT_AGENT_VERSION.to_owned(),
         )
         .await;
 
@@ -2266,15 +2302,15 @@ mod tests {
             }
         });
 
-        let (mut client, handle) =
-            spawn_server(
-                MockCard::new(vec![]),
-                tracker,
-                None,
-                GpgKeyCache::new(),
-                None,
-            )
-            .await;
+        let (mut client, handle) = spawn_server(
+            MockCard::new(vec![]),
+            tracker,
+            None,
+            GpgKeyCache::new(),
+            None,
+            DEFAULT_AGENT_VERSION.to_owned(),
+        )
+        .await;
 
         // Yield to ensure watcher is waiting
         tokio::task::yield_now().await;
@@ -2302,6 +2338,7 @@ mod tests {
             None,
             GpgKeyCache::new(),
             None,
+            DEFAULT_AGENT_VERSION.to_owned(),
         )
         .await;
 

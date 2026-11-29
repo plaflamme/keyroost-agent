@@ -39,6 +39,9 @@ use crate::{
 };
 pub use keyroost_piv::Slot as PivSlot;
 
+/// Default GPG agent version reported for `GETINFO version` and `SCD GETINFO version`.
+pub const DEFAULT_GPG_VERSION: &str = protocol::gpg::DEFAULT_AGENT_VERSION;
+
 /// Smart-card applets supported by a [`Protocol`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AppletSupport {
@@ -157,6 +160,7 @@ impl Protocol {
                     ctx.idle_tracker.clone(),
                     Arc::clone(&ctx.pin_provider),
                     socket_name,
+                    ctx.gpg_version.clone(),
                 )))
             }
         }
@@ -388,6 +392,66 @@ pub struct KeyroostAgentOptions {
     pub exit_on_idle: bool,
     /// Strategy for caching smart-card PINs.
     pub pin_cache: PinCacheStrategy,
+    /// Optional GPG agent version reported for `GETINFO version` and `SCD GETINFO version`.
+    ///
+    /// When `None`, defaults to [`DEFAULT_GPG_VERSION`].
+    pub gpg_version: Option<String>,
+}
+
+/// Parse and validate a GPG version string (for example `2.4.9` or `2.5.1-beta1`).
+///
+/// `GnuPG` parses the leading `major.minor.micro` components when comparing agent and
+/// client versions, optionally followed by a non-whitespace suffix.
+///
+/// # Errors
+///
+/// Returns an error message if `s` is empty, does not start with `major.minor.micro`
+/// unsigned integers, or contains whitespace or ASCII control characters.
+pub fn parse_gpg_version(s: &str) -> Result<String, String> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Err("GPG version cannot be empty".to_owned());
+    }
+    if s.bytes()
+        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return Err(format!(
+            "invalid GPG version '{s}': must not contain whitespace or control characters"
+        ));
+    }
+
+    let mut parts = s.splitn(3, '.');
+    let (Some(major), Some(minor), Some(micro_and_rest)) =
+        (parts.next(), parts.next(), parts.next())
+    else {
+        return Err(format!(
+            "invalid GPG version '{s}': expected major.minor.micro (for example 2.4.9)"
+        ));
+    };
+
+    if major.is_empty()
+        || !major.bytes().all(|b| b.is_ascii_digit())
+        || major.parse::<u32>().is_err()
+        || minor.is_empty()
+        || !minor.bytes().all(|b| b.is_ascii_digit())
+        || minor.parse::<u32>().is_err()
+    {
+        return Err(format!(
+            "invalid GPG version '{s}': expected major.minor.micro (for example 2.4.9)"
+        ));
+    }
+
+    let micro_end = micro_and_rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(micro_and_rest.len());
+    let micro = &micro_and_rest[..micro_end];
+    if micro.is_empty() || micro.parse::<u32>().is_err() {
+        return Err(format!(
+            "invalid GPG version '{s}': expected major.minor.micro (for example 2.4.9)"
+        ));
+    }
+
+    Ok(s.to_owned())
 }
 
 /// Parse a human-friendly duration string into a [`Duration`].
@@ -634,6 +698,7 @@ pub async fn run_with_listeners(
         idle_timeout,
         exit_on_idle,
         pin_cache,
+        gpg_version,
     } = options;
     let pinentry = pinentry::SystemPinentry::new(pinentry_binary);
     let pin_provider: Arc<dyn pinentry::PinProvider> = match pin_cache {
@@ -659,6 +724,7 @@ pub async fn run_with_listeners(
         }),
         pin_provider: Arc::clone(&pin_provider),
         idle_tracker: idle_tracker.clone(),
+        gpg_version: gpg_version.unwrap_or_else(|| DEFAULT_GPG_VERSION.to_owned()),
     };
 
     let mut servers = Vec::with_capacity(listeners.0.len());
@@ -688,7 +754,8 @@ pub async fn run_with_listeners(
 mod tests {
     use super::{
         ConnectionMode, KeyroostAgentOptions, OpenPgpOptions, Protocol, ProtocolListener,
-        ProtocolListeners, ProtocolSockets, parse_duration, run_protocols, run_with_listeners,
+        ProtocolListeners, ProtocolSockets, parse_duration, parse_gpg_version, run_protocols,
+        run_with_listeners,
     };
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
@@ -934,5 +1001,89 @@ mod tests {
             "expected SSH (50ms) and GPG (110ms) requests to both reset 120ms shared idle timer, elapsed: {:?}",
             start.elapsed()
         );
+    }
+
+    #[test]
+    fn parse_gpg_version_accepts_valid_and_rejects_invalid_inputs() {
+        assert_eq!(parse_gpg_version("2.4.0"), Ok("2.4.0".to_owned()));
+        assert_eq!(parse_gpg_version("2.4.9"), Ok("2.4.9".to_owned()));
+        assert_eq!(
+            parse_gpg_version("2.5.1-beta1"),
+            Ok("2.5.1-beta1".to_owned())
+        );
+        assert_eq!(parse_gpg_version(" 2.4.9 "), Ok("2.4.9".to_owned()));
+
+        for invalid in [
+            "",
+            "   ",
+            "2",
+            "2.4",
+            "2.4.x",
+            "a.b.c",
+            "-2.4.0",
+            "2.4.9 extra",
+            "2.4.9\nOK",
+        ] {
+            assert!(
+                parse_gpg_version(invalid).is_err(),
+                "expected '{invalid}' to be rejected"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn run_with_listeners_reports_configured_gpg_version() {
+        let gpg_path = std::env::temp_dir().join(format!(
+            "keyroost-agent-gpg-version-test-{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&gpg_path);
+        let _gpg_guard = RemoveFileOnDrop(gpg_path.clone());
+
+        let gpg_listener = UnixListener::bind(&gpg_path).unwrap();
+        let client_path = gpg_path.clone();
+
+        let client_task = tokio::spawn(async move {
+            let stream = UnixStream::connect(&client_path).await.unwrap();
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = BufReader::new(read_half);
+
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("OK"));
+
+            for cmd in ["GETINFO version\n", "SCD GETINFO version\n"] {
+                write_half.write_all(cmd.as_bytes()).await.unwrap();
+                write_half.flush().await.unwrap();
+                line.clear();
+                reader.read_line(&mut line).await.unwrap();
+                assert_eq!(line.trim_end(), "D 2.5.1");
+                line.clear();
+                reader.read_line(&mut line).await.unwrap();
+                assert_eq!(line.trim_end(), "OK");
+            }
+
+            write_half.write_all(b"BYE\n").await.unwrap();
+            write_half.flush().await.unwrap();
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("OK"));
+        });
+
+        let result = run_with_listeners(
+            ProtocolListeners::new().with(Protocol::Gpg, gpg_listener),
+            KeyroostAgentOptions {
+                openpgp: Some(OpenPgpOptions::new("mock-reader")),
+                connection_mode: ConnectionMode::Persistent,
+                idle_timeout: Some(Duration::from_millis(80)),
+                exit_on_idle: true,
+                gpg_version: Some("2.5.1".to_owned()),
+                ..Default::default()
+            },
+        )
+        .await;
+
+        client_task.await.unwrap();
+        assert!(result.is_ok());
     }
 }

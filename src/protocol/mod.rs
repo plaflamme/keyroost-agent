@@ -21,6 +21,7 @@ pub(crate) struct AgentContext {
     pub(crate) openpgp: Option<OpenPgpCard>,
     pub(crate) pin_provider: Arc<dyn PinProvider>,
     pub(crate) idle_tracker: IdleTracker,
+    pub(crate) gpg_version: String,
 }
 
 pub(crate) trait ProtocolAgent: Send + Sync + 'static {

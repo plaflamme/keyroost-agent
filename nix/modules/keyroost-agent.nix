@@ -66,6 +66,19 @@ in
           on Linux.
         '';
       };
+
+      version = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "2.5.1";
+        description = ''
+          Optional GnuPG version reported by the GPG agent for `GETINFO version`
+          and `SCD GETINFO version`, passed via {option}`--gpg-version`. Set this
+          (for example to `pkgs.gnupg.version`) to match your installed `gpg`
+          client and avoid "server is older than us" warnings. When `null`,
+          `keyroost-agent` uses its built-in default (`2.4.9`).
+        '';
+      };
     };
 
     reader = lib.mkOption {
@@ -288,6 +301,9 @@ in
             lib.concatStringsSep " " (
               [ "${cfg.package}/bin/keyroost-agent" ]
               ++ lib.optional (verbosityFlag != null) verbosityFlag
+              ++ lib.optional (
+                cfg.gpg.version != null
+              ) "--gpg-version=${lib.escapeShellArg cfg.gpg.version}"
               ++ lib.optional (cfg.reader != null) "--reader=${lib.escapeShellArg cfg.reader}"
               ++ lib.optional (cfg.applets != "auto") "--applet=${cfg.applets}"
               ++ lib.optionals (cfg.pivSlots != null) (

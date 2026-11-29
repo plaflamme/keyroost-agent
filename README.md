@@ -284,6 +284,7 @@ keyroost-agent --ssh-socket /tmp/keyroost-ssh.sock \
 | --- | --- | --- |
 | `-s, --ssh-socket <PATH>` (alias `--socket`) | systemd `LISTEN_FDS` | Bind the SSH agent to the specified Unix-domain socket instead of using systemd socket activation |
 | `--gpg-socket <PATH>` | systemd `LISTEN_FDS` | Bind the GPG (`gpg-agent`) Assuan server to the specified Unix-domain socket instead of using systemd socket activation |
+| `--gpg-version <VERSION>` | `2.4.9` | Version reported by the GPG agent for `GETINFO version` and `SCD GETINFO version` (e.g. `2.5.1`), to match your `gpg` client |
 | `-r, --reader <READER>` | — | Filter PC/SC smart-card reader by case-insensitive substring |
 | `-p, --pinentry <PINENTRY>` | system default | Path or name of the `pinentry` binary to use for PIN prompts |
 | `--applet <auto\|piv\|openpgp\|both>` | `auto` | Smart-card applet(s) to expose (`auto` enables applets with usable keys; when GPG is enabled, OpenPGP is always required and `--applet=piv` is rejected) |
