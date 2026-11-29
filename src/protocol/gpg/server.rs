@@ -2133,11 +2133,12 @@ mod tests {
     async fn clear_passphrase_and_reloadagent_clear_caches_and_disconnect() {
         let (sig_info, sig_kg) = ed25519_key_info(KeyCrt::Sign, 1);
         let card = MockCard::new(vec![sig_info]);
-        let pin_provider = Arc::new(MemoryCachedPinProvider::new(
+        let (pin_provider, _sweeper) = MemoryCachedPinProvider::new(
             SystemPinentry::default(),
             Duration::from_secs(60),
             None,
-        ));
+        );
+        let pin_provider = Arc::new(pin_provider);
         let key_cache = GpgKeyCache::new();
 
         pin_provider.seed_pin(

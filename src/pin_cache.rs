@@ -237,18 +237,22 @@ pub(crate) struct MemoryCachedPinProvider<P> {
 }
 
 impl<P> MemoryCachedPinProvider<P> {
-    pub(crate) fn new(pinentry: P, ttl: Duration, max_ttl: Option<Duration>) -> Self {
-        Self {
+    pub(crate) fn new(
+        pinentry: P,
+        ttl: Duration,
+        max_ttl: Option<Duration>,
+    ) -> (Self, AbortOnDrop) {
+        let sailf = Self {
             pinentry,
             cache: PinCache::new(ttl, max_ttl),
-        }
-    }
+        };
 
-    pub(crate) fn spawn_expiry_sweeper(&self) -> AbortOnDrop {
-        let cache = self.cache.clone();
-        AbortOnDrop(tokio::spawn(async move {
+        let cache = sailf.cache.clone();
+        let guard = AbortOnDrop(tokio::spawn(async move {
             cache.run_expiry_loop().await;
-        }))
+        }));
+
+        (sailf, guard)
     }
 
     #[cfg(test)]
@@ -267,7 +271,11 @@ impl<P> MemoryCachedPinProvider<P> {
     }
 
     #[cfg(test)]
-    pub(crate) fn cached_pin(&self, applet: Applet, serial: Option<u128>) -> Option<SecretBox<str>> {
+    pub(crate) fn cached_pin(
+        &self,
+        applet: Applet,
+        serial: Option<u128>,
+    ) -> Option<SecretBox<str>> {
         self.cache.get(applet, serial)
     }
 
@@ -373,7 +381,10 @@ mod tests {
         cache.insert_at(Applet::Piv, Some(42), secret("123456"), now);
 
         let hit = cache.get_at(Applet::Piv, Some(42), now);
-        assert_eq!(hit.as_ref().map(ExposeSecret::expose_secret), Some("123456"));
+        assert_eq!(
+            hit.as_ref().map(ExposeSecret::expose_secret),
+            Some("123456")
+        );
     }
 
     #[test]
@@ -649,9 +660,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn memory_cached_pin_provider_caches_hits_evicts_and_clears() {
-        let provider = MemoryCachedPinProvider::new(
+    #[tokio::test]
+    async fn memory_cached_pin_provider_caches_hits_evicts_and_clears() {
+        let (provider, _sweeper) = MemoryCachedPinProvider::new(
             StubPinentry::new([Some("123456"), Some("654321"), Some("999999")]),
             Duration::from_secs(60),
             None,
@@ -695,7 +706,9 @@ mod tests {
                     if pin == b"654321" {
                         Ok(PinVerifyResult::Accepted)
                     } else {
-                        Ok(PinVerifyResult::Rejected(crate::Error::Other("stale".into())))
+                        Ok(PinVerifyResult::Rejected(crate::Error::Other(
+                            "stale".into(),
+                        )))
                     }
                 })
                 .unwrap()
@@ -719,9 +732,9 @@ mod tests {
         assert_eq!(provider.pinentry().prompts(), 3);
     }
 
-    #[test]
-    fn memory_cached_pin_provider_respects_allow_cache_false_and_evicts_on_error() {
-        let provider = MemoryCachedPinProvider::new(
+    #[tokio::test]
+    async fn memory_cached_pin_provider_respects_allow_cache_false_and_evicts_on_error() {
+        let (provider, _sweeper) = MemoryCachedPinProvider::new(
             StubPinentry::new([Some("fresh")]),
             Duration::from_secs(60),
             None,
@@ -860,9 +873,8 @@ mod tests {
 
     #[tokio::test]
     async fn proactive_eviction_on_ttl_expiry_and_rearm_from_empty() {
-        let provider =
+        let (provider, _sweeper) =
             MemoryCachedPinProvider::new(StubPinentry::new([]), Duration::from_millis(50), None);
-        let _sweeper = provider.spawn_expiry_sweeper();
 
         // Let the sweeper park on the empty cache first.
         tokio::task::yield_now().await;
@@ -887,9 +899,8 @@ mod tests {
 
     #[tokio::test]
     async fn proactive_eviction_reschedules_on_touch_without_premature_eviction() {
-        let provider =
+        let (provider, _sweeper) =
             MemoryCachedPinProvider::new(StubPinentry::new([]), Duration::from_millis(90), None);
-        let _sweeper = provider.spawn_expiry_sweeper();
 
         provider.seed_pin(Applet::Piv, Some(1), secret("123456"));
         assert_eq!(provider.entry_count(), 1);
@@ -916,12 +927,11 @@ mod tests {
 
     #[tokio::test]
     async fn proactive_eviction_enforces_max_ttl_cap() {
-        let provider = MemoryCachedPinProvider::new(
+        let (provider, _sweeper) = MemoryCachedPinProvider::new(
             StubPinentry::new([]),
             Duration::from_millis(120),
             Some(Duration::from_millis(150)),
         );
-        let _sweeper = provider.spawn_expiry_sweeper();
 
         // Entry 1 created at t0: expires at min(t0 + 120ms, t0 + 150ms) = t0 + 120ms.
         provider.seed_pin(Applet::Piv, Some(1), secret("first"));
@@ -955,11 +965,8 @@ mod tests {
 
     #[tokio::test]
     async fn sweeper_cancels_cleanly_on_drop() {
-        let provider =
+        let (provider, sweeper) =
             MemoryCachedPinProvider::new(StubPinentry::new([]), Duration::from_millis(40), None);
-        assert_eq!(Arc::strong_count(&provider.cache.inner), 1);
-
-        let sweeper = provider.spawn_expiry_sweeper();
         assert_eq!(Arc::strong_count(&provider.cache.inner), 2);
 
         drop(sweeper);

@@ -481,11 +481,12 @@ mod tests {
 
     #[tokio::test]
     async fn remove_all_identities_disconnects_and_clears_all_caches() {
-        let pin_provider = Arc::new(MemoryCachedPinProvider::new(
+        let (pin_provider, _sweeper) = MemoryCachedPinProvider::new(
             SystemPinentry::default(),
             Duration::from_secs(60),
             None,
-        ));
+        );
+        let pin_provider = Arc::new(pin_provider);
         pin_provider.seed_pin(
             Applet::Piv,
             Some(1),
@@ -537,11 +538,12 @@ mod tests {
 
     #[tokio::test]
     async fn lock_disconnects_and_clears_all_caches() {
-        let pin_provider = Arc::new(MemoryCachedPinProvider::new(
+        let (pin_provider, _sweeper) = MemoryCachedPinProvider::new(
             SystemPinentry::default(),
             Duration::from_secs(60),
             None,
-        ));
+        );
+        let pin_provider = Arc::new(pin_provider);
         pin_provider.seed_pin(
             Applet::Piv,
             Some(1),

@@ -707,8 +707,8 @@ pub async fn run_with_listeners(
     ) = match pin_cache {
         PinCacheStrategy::None => (Arc::new(pinentry::DirectPinProvider::new(pinentry)), None),
         PinCacheStrategy::Memory { ttl, max_ttl } => {
-            let provider = pin_cache::MemoryCachedPinProvider::new(pinentry, ttl, max_ttl);
-            let sweeper = provider.spawn_expiry_sweeper();
+            let (provider, sweeper) =
+                pin_cache::MemoryCachedPinProvider::new(pinentry, ttl, max_ttl);
             (Arc::new(provider), Some(sweeper))
         }
         PinCacheStrategy::Pinentry => (
@@ -727,9 +727,8 @@ pub async fn run_with_listeners(
                 connection_mode,
             )
         }),
-        openpgp: openpgp.map(|opts| {
-            OpenPgpCard::new(opts.reader, Arc::clone(&pin_provider), connection_mode)
-        }),
+        openpgp: openpgp
+            .map(|opts| OpenPgpCard::new(opts.reader, Arc::clone(&pin_provider), connection_mode)),
         pin_provider: Arc::clone(&pin_provider),
         idle_tracker: idle_tracker.clone(),
         gpg_version: gpg_version.unwrap_or_else(|| DEFAULT_GPG_VERSION.to_owned()),
@@ -937,7 +936,10 @@ mod tests {
 
             let mut line = String::new();
             reader.read_line(&mut line).await.unwrap();
-            assert!(line.starts_with("OK"), "expected Assuan greeting, got {line:?}");
+            assert!(
+                line.starts_with("OK"),
+                "expected Assuan greeting, got {line:?}"
+            );
 
             write_half.write_all(b"NOP\n").await.unwrap();
             write_half.flush().await.unwrap();

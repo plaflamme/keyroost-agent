@@ -1296,9 +1296,9 @@ mod tests {
         assert_eq!(signer.verifies, 0);
     }
 
-    #[test]
-    fn cache_miss_inserts_pin_and_second_sign_hits_cache_and_refreshes_ttl() {
-        let provider = MemoryCachedPinProvider::new(
+    #[tokio::test]
+    async fn cache_miss_inserts_pin_and_second_sign_hits_cache_and_refreshes_ttl() {
+        let (provider, _sweeper) = MemoryCachedPinProvider::new(
             MockPinentry::new(Some("123456")),
             Duration::from_secs(60),
             None,
@@ -1354,9 +1354,9 @@ mod tests {
         assert!(expires_after > expires_before);
     }
 
-    #[test]
-    fn fresh_prompt_verify_failure_does_not_cache_wrong_pin() {
-        let provider = MemoryCachedPinProvider::new(
+    #[tokio::test]
+    async fn fresh_prompt_verify_failure_does_not_cache_wrong_pin() {
+        let (provider, _sweeper) = MemoryCachedPinProvider::new(
             MockPinentry::new(Some("000000")),
             Duration::from_secs(60),
             None,
@@ -1382,8 +1382,8 @@ mod tests {
         assert!(provider.cached_pin(Applet::Piv, Some(1234)).is_none());
     }
 
-    #[test]
-    fn wrong_cached_pin_evicts_reprompts_and_caches_new_pin() {
+    #[tokio::test]
+    async fn wrong_cached_pin_evicts_reprompts_and_caches_new_pin() {
         let wrong_pin_handlers: [VerifyHandler; 2] = [
             |pin| {
                 if pin == b"123456" {
@@ -1404,7 +1404,7 @@ mod tests {
         ];
 
         for handler in wrong_pin_handlers {
-            let provider = MemoryCachedPinProvider::new(
+            let (provider, _sweeper) = MemoryCachedPinProvider::new(
                 MockPinentry::new(Some("123456")),
                 Duration::from_secs(60),
                 None,
@@ -1444,9 +1444,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn wrong_cached_pin_with_cancelled_reprompt_evicts_and_returns_none() {
-        let provider =
+    #[tokio::test]
+    async fn wrong_cached_pin_with_cancelled_reprompt_evicts_and_returns_none() {
+        let (provider, _sweeper) =
             MemoryCachedPinProvider::new(MockPinentry::new(None), Duration::from_secs(60), None);
         provider.seed_pin(Applet::Piv, Some(1234), secret("stale1"));
 
@@ -1471,8 +1471,8 @@ mod tests {
         assert!(provider.cached_pin(Applet::Piv, Some(1234)).is_none());
     }
 
-    #[test]
-    fn non_wrong_pin_error_on_cache_hit_evicts_without_reprompting() {
+    #[tokio::test]
+    async fn non_wrong_pin_error_on_cache_hit_evicts_without_reprompting() {
         let fatal_handlers: [VerifyHandler; 3] = [
             |_| {
                 Err(TransportError::PivPinRejected {
@@ -1488,7 +1488,7 @@ mod tests {
         ];
 
         for handler in fatal_handlers {
-            let provider = MemoryCachedPinProvider::new(
+            let (provider, _sweeper) = MemoryCachedPinProvider::new(
                 MockPinentry::new(Some("123456")),
                 Duration::from_secs(60),
                 None,
@@ -1518,10 +1518,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn always_policy_bypasses_cache_for_reads_and_writes() {
+    #[tokio::test]
+    async fn always_policy_bypasses_cache_for_reads_and_writes() {
         // With an empty cache, Always prompts and does not insert the entered PIN.
-        let empty_provider = MemoryCachedPinProvider::new(
+        let (empty_provider, _empty_sweeper) = MemoryCachedPinProvider::new(
             MockPinentry::new(Some("123456")),
             Duration::from_secs(60),
             None,
@@ -1547,7 +1547,7 @@ mod tests {
         assert!(empty_provider.cached_pin(Applet::Piv, Some(1234)).is_none());
 
         // Even when a PIN is already cached, Always prompts and uses the prompted PIN.
-        let populated_provider = MemoryCachedPinProvider::new(
+        let (populated_provider, _populated_sweeper) = MemoryCachedPinProvider::new(
             MockPinentry::new(Some("123456")),
             Duration::from_secs(60),
             None,
