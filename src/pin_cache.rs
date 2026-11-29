@@ -5,9 +5,11 @@ use std::{
 };
 
 use ssh_agent_lib::secrecy::{ExposeSecret, SecretBox};
+use tokio::sync::Notify;
 
-use crate::pinentry::{
-    Applet, PinPromptOptions, PinProvider, PinRequest, PinVerifyResult, Pinentry,
+use crate::{
+    idle::AbortOnDrop,
+    pinentry::{Applet, PinPromptOptions, PinProvider, PinRequest, PinVerifyResult, Pinentry},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -22,6 +24,15 @@ struct PinCacheEntry {
     expires_at: Instant,
 }
 
+impl PinCacheEntry {
+    fn effective_expiry(&self, max_ttl: Option<Duration>) -> Instant {
+        match max_ttl {
+            Some(max_ttl) => self.expires_at.min(self.created_at + max_ttl),
+            None => self.expires_at,
+        }
+    }
+}
+
 struct PinCacheInner {
     ttl: Duration,
     max_ttl: Option<Duration>,
@@ -30,21 +41,14 @@ struct PinCacheInner {
 
 impl PinCacheInner {
     fn is_expired(&self, entry: &PinCacheEntry, now: Instant) -> bool {
-        if now >= entry.expires_at {
-            return true;
-        }
-        if let Some(max_ttl) = self.max_ttl
-            && now >= entry.created_at + max_ttl
-        {
-            return true;
-        }
-        false
+        now >= entry.effective_expiry(self.max_ttl)
     }
 }
 
 #[derive(Clone)]
 struct PinCache {
     inner: Arc<Mutex<PinCacheInner>>,
+    notify: Arc<Notify>,
 }
 
 impl PinCache {
@@ -55,6 +59,7 @@ impl PinCache {
                 max_ttl: max_ttl.filter(|d| !d.is_zero()),
                 entries: HashMap::new(),
             })),
+            notify: Arc::new(Notify::new()),
         }
     }
 
@@ -71,13 +76,28 @@ impl PinCache {
     }
 
     fn evict(&self, applet: Applet, serial: Option<u128>) {
-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        inner.entries.remove(&PinCacheKey { applet, serial });
+        let removed = {
+            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            inner
+                .entries
+                .remove(&PinCacheKey { applet, serial })
+                .is_some()
+        };
+        if removed {
+            self.notify.notify_one();
+        }
     }
 
     fn clear(&self) {
-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        inner.entries.clear();
+        let had_entries = {
+            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let had_entries = !inner.entries.is_empty();
+            inner.entries.clear();
+            had_entries
+        };
+        if had_entries {
+            self.notify.notify_one();
+        }
     }
 
     #[cfg(test)]
@@ -91,57 +111,123 @@ impl PinCache {
 
     fn get_at(&self, applet: Applet, serial: Option<u128>, now: Instant) -> Option<SecretBox<str>> {
         let key = PinCacheKey { applet, serial };
-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let expired = inner
-            .entries
-            .get(&key)
-            .is_some_and(|entry| inner.is_expired(entry, now));
-        if expired {
-            inner.entries.remove(&key);
-            return None;
+        let (result, evicted) = {
+            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let expired = inner
+                .entries
+                .get(&key)
+                .is_some_and(|entry| inner.is_expired(entry, now));
+            if expired {
+                inner.entries.remove(&key);
+                (None, true)
+            } else {
+                let pin = inner
+                    .entries
+                    .get(&key)
+                    .map(|entry| SecretBox::from(Box::<str>::from(entry.pin.expose_secret())));
+                (pin, false)
+            }
+        };
+        if evicted {
+            self.notify.notify_one();
         }
-        inner
-            .entries
-            .get(&key)
-            .map(|entry| SecretBox::from(Box::<str>::from(entry.pin.expose_secret())))
+        result
     }
 
     fn touch_at(&self, applet: Applet, serial: Option<u128>, now: Instant) {
         let key = PinCacheKey { applet, serial };
-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let ttl = inner.ttl;
-        let max_ttl = inner.max_ttl;
+        let changed = {
+            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let ttl = inner.ttl;
+            let max_ttl = inner.max_ttl;
 
-        if let Some(entry) = inner.entries.get_mut(&key) {
-            if let Some(max_ttl) = max_ttl {
-                let max_expiry = entry.created_at + max_ttl;
-                if now >= max_expiry {
-                    inner.entries.remove(&key);
+            if let Some(entry) = inner.entries.get_mut(&key) {
+                if let Some(max_ttl) = max_ttl {
+                    let max_expiry = entry.created_at + max_ttl;
+                    if now >= max_expiry {
+                        inner.entries.remove(&key);
+                    } else {
+                        entry.expires_at = (now + ttl).min(max_expiry);
+                    }
                 } else {
-                    entry.expires_at = (now + ttl).min(max_expiry);
+                    entry.expires_at = now + ttl;
                 }
+                true
             } else {
-                entry.expires_at = now + ttl;
+                false
             }
+        };
+        if changed {
+            self.notify.notify_one();
         }
     }
 
     fn insert_at(&self, applet: Applet, serial: Option<u128>, pin: SecretBox<str>, now: Instant) {
         let key = PinCacheKey { applet, serial };
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let sliding_expiry = now + inner.ttl;
+            let expires_at = match inner.max_ttl {
+                Some(max_ttl) => sliding_expiry.min(now + max_ttl),
+                None => sliding_expiry,
+            };
+            inner.entries.insert(
+                key,
+                PinCacheEntry {
+                    pin,
+                    created_at: now,
+                    expires_at,
+                },
+            );
+        }
+        self.notify.notify_one();
+    }
+
+    fn evict_expired(&self) -> Option<Instant> {
+        self.evict_expired_at(Instant::now())
+    }
+
+    fn evict_expired_at(&self, now: Instant) -> Option<Instant> {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let sliding_expiry = now + inner.ttl;
-        let expires_at = match inner.max_ttl {
-            Some(max_ttl) => sliding_expiry.min(now + max_ttl),
-            None => sliding_expiry,
-        };
-        inner.entries.insert(
-            key,
-            PinCacheEntry {
-                pin,
-                created_at: now,
-                expires_at,
-            },
-        );
+        let max_ttl = inner.max_ttl;
+        let before = inner.entries.len();
+        inner
+            .entries
+            .retain(|_, entry| now < entry.effective_expiry(max_ttl));
+        let evicted = before - inner.entries.len();
+        if evicted > 0 {
+            tracing::debug!(
+                evicted,
+                remaining = inner.entries.len(),
+                "evicted expired cached PIN(s)"
+            );
+        }
+        inner
+            .entries
+            .values()
+            .map(|entry| entry.effective_expiry(max_ttl))
+            .min()
+    }
+
+    async fn run_expiry_loop(&self) {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            match self.evict_expired() {
+                None => {
+                    notified.await;
+                }
+                Some(next_expiry) => {
+                    let delay = next_expiry.saturating_duration_since(Instant::now());
+                    tokio::select! {
+                        () = tokio::time::sleep(delay) => {}
+                        () = &mut notified => {}
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -158,9 +244,26 @@ impl<P> MemoryCachedPinProvider<P> {
         }
     }
 
+    pub(crate) fn spawn_expiry_sweeper(&self) -> AbortOnDrop {
+        let cache = self.cache.clone();
+        AbortOnDrop(tokio::spawn(async move {
+            cache.run_expiry_loop().await;
+        }))
+    }
+
     #[cfg(test)]
     pub(crate) fn pinentry(&self) -> &P {
         &self.pinentry
+    }
+
+    #[cfg(test)]
+    pub(crate) fn entry_count(&self) -> usize {
+        self.cache
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entries
+            .len()
     }
 
     #[cfg(test)]
@@ -668,5 +771,209 @@ mod tests {
         assert!(err.to_string().contains("blocked"));
         assert_eq!(provider.pinentry().prompts(), 1);
         assert!(provider.cached_pin(Applet::OpenPgp, Some(5)).is_none());
+    }
+
+    fn has_raw_entry(cache: &PinCache, applet: Applet, serial: Option<u128>) -> bool {
+        cache
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entries
+            .contains_key(&PinCacheKey { applet, serial })
+    }
+
+    async fn wait_until(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if condition() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[test]
+    fn evict_expired_at_returns_none_when_empty() {
+        let cache = PinCache::new(Duration::from_secs(60), None);
+        assert_eq!(cache.evict_expired_at(Instant::now()), None);
+    }
+
+    #[test]
+    fn evict_expired_at_removes_expired_entries_and_returns_earliest_remaining() {
+        let cache = PinCache::new(Duration::from_secs(60), None);
+        let t0 = Instant::now();
+        cache.insert_at(Applet::Piv, Some(1), secret("piv1"), t0);
+        cache.insert_at(
+            Applet::Piv,
+            Some(2),
+            secret("piv2"),
+            t0 + Duration::from_secs(10),
+        );
+        cache.insert_at(
+            Applet::OpenPgp,
+            Some(3),
+            secret("pgp3"),
+            t0 + Duration::from_secs(25),
+        );
+
+        // Before any entry expires, all remain and earliest expiry is t0 + 60s.
+        assert_eq!(
+            cache.evict_expired_at(t0 + Duration::from_secs(30)),
+            Some(t0 + Duration::from_secs(60))
+        );
+        assert_eq!(entry_count(&cache), 3);
+
+        // At t0 + 60s, entry 1 expires; earliest remaining is entry 2 at t0 + 70s.
+        assert_eq!(
+            cache.evict_expired_at(t0 + Duration::from_secs(60)),
+            Some(t0 + Duration::from_secs(70))
+        );
+        assert_eq!(entry_count(&cache), 2);
+        assert!(!has_raw_entry(&cache, Applet::Piv, Some(1)));
+        assert!(has_raw_entry(&cache, Applet::Piv, Some(2)));
+        assert!(has_raw_entry(&cache, Applet::OpenPgp, Some(3)));
+
+        // At t0 + 85s, all remaining entries are expired.
+        assert_eq!(cache.evict_expired_at(t0 + Duration::from_secs(85)), None);
+        assert_eq!(entry_count(&cache), 0);
+    }
+
+    #[test]
+    fn evict_expired_at_enforces_max_ttl_cap() {
+        let cache = PinCache::new(Duration::from_secs(60), Some(Duration::from_secs(100)));
+        let t0 = Instant::now();
+        cache.insert_at(Applet::Piv, Some(1), secret("123456"), t0);
+        cache.touch_at(Applet::Piv, Some(1), t0 + Duration::from_secs(50));
+
+        assert_eq!(
+            cache.evict_expired_at(t0 + Duration::from_secs(99)),
+            Some(t0 + Duration::from_secs(100))
+        );
+        assert_eq!(entry_count(&cache), 1);
+
+        assert_eq!(cache.evict_expired_at(t0 + Duration::from_secs(100)), None);
+        assert_eq!(entry_count(&cache), 0);
+    }
+
+    #[tokio::test]
+    async fn proactive_eviction_on_ttl_expiry_and_rearm_from_empty() {
+        let provider =
+            MemoryCachedPinProvider::new(StubPinentry::new([]), Duration::from_millis(50), None);
+        let _sweeper = provider.spawn_expiry_sweeper();
+
+        // Let the sweeper park on the empty cache first.
+        tokio::task::yield_now().await;
+
+        provider.seed_pin(Applet::Piv, Some(1), secret("123456"));
+        assert_eq!(provider.entry_count(), 1);
+
+        // No get()/verify_pin()/clear_cache() call — sweeper must evict proactively.
+        assert!(
+            wait_until(Duration::from_secs(1), || provider.entry_count() == 0).await,
+            "expected PIN to be proactively evicted on TTL expiry"
+        );
+
+        // Seeding again after cache became empty must wake the sweeper and evict again.
+        provider.seed_pin(Applet::OpenPgp, Some(2), secret("654321"));
+        assert_eq!(provider.entry_count(), 1);
+        assert!(
+            wait_until(Duration::from_secs(1), || provider.entry_count() == 0).await,
+            "expected subsequent PIN to be proactively evicted after sweeper parked"
+        );
+    }
+
+    #[tokio::test]
+    async fn proactive_eviction_reschedules_on_touch_without_premature_eviction() {
+        let provider =
+            MemoryCachedPinProvider::new(StubPinentry::new([]), Duration::from_millis(90), None);
+        let _sweeper = provider.spawn_expiry_sweeper();
+
+        provider.seed_pin(Applet::Piv, Some(1), secret("123456"));
+        assert_eq!(provider.entry_count(), 1);
+
+        // Touch at ~45ms to extend deadline to ~135ms.
+        tokio::time::sleep(Duration::from_millis(45)).await;
+        assert_eq!(provider.entry_count(), 1);
+        provider.cache.touch(Applet::Piv, Some(1));
+
+        // Past the original 90ms TTL (~105ms total): entry must still be present.
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(
+            provider.entry_count(),
+            1,
+            "entry was prematurely evicted despite touch()"
+        );
+
+        // Without further touches, sweeper must evict after the extended deadline.
+        assert!(
+            wait_until(Duration::from_secs(1), || provider.entry_count() == 0).await,
+            "expected touched PIN to be proactively evicted after extended TTL"
+        );
+    }
+
+    #[tokio::test]
+    async fn proactive_eviction_enforces_max_ttl_cap() {
+        let provider = MemoryCachedPinProvider::new(
+            StubPinentry::new([]),
+            Duration::from_millis(120),
+            Some(Duration::from_millis(150)),
+        );
+        let _sweeper = provider.spawn_expiry_sweeper();
+
+        // Entry 1 created at t0: expires at min(t0 + 120ms, t0 + 150ms) = t0 + 120ms.
+        provider.seed_pin(Applet::Piv, Some(1), secret("first"));
+
+        // At t0 + 70ms: touch entry 1 (sliding would be t0 + 190ms, capped at t0 + 150ms)
+        // and insert entry 2 (expires at t0 + 190ms).
+        tokio::time::sleep(Duration::from_millis(70)).await;
+        provider.cache.touch(Applet::Piv, Some(1));
+        provider.seed_pin(Applet::Piv, Some(2), secret("second"));
+        assert_eq!(provider.entry_count(), 2);
+
+        // Entry 1 must be proactively evicted at max_ttl while entry 2 is still alive.
+        assert!(
+            wait_until(Duration::from_secs(1), || {
+                !has_raw_entry(&provider.cache, Applet::Piv, Some(1))
+            })
+            .await,
+            "expected entry 1 to be proactively evicted at max_ttl"
+        );
+        assert!(
+            has_raw_entry(&provider.cache, Applet::Piv, Some(2)),
+            "expected entry 2 (inserted when entry 1 was touched) to remain until its own expiry"
+        );
+
+        // Entry 2 is then proactively evicted on its own TTL.
+        assert!(
+            wait_until(Duration::from_secs(1), || provider.entry_count() == 0).await,
+            "expected entry 2 to be proactively evicted on TTL expiry"
+        );
+    }
+
+    #[tokio::test]
+    async fn sweeper_cancels_cleanly_on_drop() {
+        let provider =
+            MemoryCachedPinProvider::new(StubPinentry::new([]), Duration::from_millis(40), None);
+        assert_eq!(Arc::strong_count(&provider.cache.inner), 1);
+
+        let sweeper = provider.spawn_expiry_sweeper();
+        assert_eq!(Arc::strong_count(&provider.cache.inner), 2);
+
+        drop(sweeper);
+        assert!(
+            wait_until(Duration::from_secs(1), || {
+                Arc::strong_count(&provider.cache.inner) == 1
+            })
+            .await,
+            "expected aborted sweeper task to drop its PinCache handle"
+        );
+
+        // Verify no sweeper is running anymore: an expired entry stays in the raw map.
+        provider.seed_pin(Applet::Piv, Some(1), secret("123456"));
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(provider.entry_count(), 1);
     }
 }

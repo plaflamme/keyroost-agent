@@ -701,12 +701,20 @@ pub async fn run_with_listeners(
         gpg_version,
     } = options;
     let pinentry = pinentry::SystemPinentry::new(pinentry_binary);
-    let pin_provider: Arc<dyn pinentry::PinProvider> = match pin_cache {
-        PinCacheStrategy::None => Arc::new(pinentry::DirectPinProvider::new(pinentry)),
-        PinCacheStrategy::Memory { ttl, max_ttl } => Arc::new(
-            pin_cache::MemoryCachedPinProvider::new(pinentry, ttl, max_ttl),
+    let (pin_provider, _pin_cache_sweeper_guard): (
+        Arc<dyn pinentry::PinProvider>,
+        Option<AbortOnDrop>,
+    ) = match pin_cache {
+        PinCacheStrategy::None => (Arc::new(pinentry::DirectPinProvider::new(pinentry)), None),
+        PinCacheStrategy::Memory { ttl, max_ttl } => {
+            let provider = pin_cache::MemoryCachedPinProvider::new(pinentry, ttl, max_ttl);
+            let sweeper = provider.spawn_expiry_sweeper();
+            (Arc::new(provider), Some(sweeper))
+        }
+        PinCacheStrategy::Pinentry => (
+            Arc::new(pinentry::ExternalCachedPinProvider::new(pinentry)),
+            None,
         ),
-        PinCacheStrategy::Pinentry => Arc::new(pinentry::ExternalCachedPinProvider::new(pinentry)),
     };
     let idle_tracker = IdleTracker::new();
 
@@ -753,9 +761,9 @@ pub async fn run_with_listeners(
 #[cfg(test)]
 mod tests {
     use super::{
-        ConnectionMode, KeyroostAgentOptions, OpenPgpOptions, Protocol, ProtocolListener,
-        ProtocolListeners, ProtocolSockets, parse_duration, parse_gpg_version, run_protocols,
-        run_with_listeners,
+        ConnectionMode, KeyroostAgentOptions, OpenPgpOptions, PinCacheStrategy, Protocol,
+        ProtocolListener, ProtocolListeners, ProtocolSockets, parse_duration, parse_gpg_version,
+        run_protocols, run_with_listeners,
     };
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
@@ -1085,5 +1093,82 @@ mod tests {
 
         client_task.await.unwrap();
         assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn run_with_listeners_with_memory_pin_cache_runs_in_persistent_and_ephemeral_modes() {
+        // Persistent mode with memory PIN cache and exit_on_idle: starts sweeper, serves request,
+        // and exits cleanly when idle (aborting sweeper via AbortOnDrop).
+        let persistent_path = std::env::temp_dir().join(format!(
+            "keyroost-agent-memcache-persistent-{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&persistent_path);
+        let _persistent_cleanup = RemoveFileOnDrop(persistent_path.clone());
+        let persistent_listener = UnixListener::bind(&persistent_path).unwrap();
+
+        let client_path = persistent_path.clone();
+        let client_task = tokio::spawn(async move {
+            let stream = UnixStream::connect(&client_path).await.unwrap();
+            stream.writable().await.unwrap();
+            let req = [0_u8, 0, 0, 1, 11];
+            assert_eq!(stream.try_write(&req).unwrap(), req.len());
+            stream.readable().await.unwrap();
+            let mut buf = [0_u8; 32];
+            assert!(stream.try_read(&mut buf).unwrap() >= 5);
+        });
+
+        let result = run_with_listeners(
+            ProtocolListeners::new().with(Protocol::Ssh, persistent_listener),
+            KeyroostAgentOptions {
+                connection_mode: ConnectionMode::Persistent,
+                idle_timeout: Some(Duration::from_millis(60)),
+                exit_on_idle: true,
+                pin_cache: PinCacheStrategy::Memory {
+                    ttl: Duration::from_millis(30),
+                    max_ttl: Some(Duration::from_millis(60)),
+                },
+                ..Default::default()
+            },
+        )
+        .await;
+        client_task.await.unwrap();
+        assert!(result.is_ok());
+
+        // Ephemeral mode with idle_timeout=None and memory PIN cache: starts sweeper, serves
+        // request, and cleans up cleanly when cancelled.
+        let ephemeral_path = std::env::temp_dir().join(format!(
+            "keyroost-agent-memcache-ephemeral-{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&ephemeral_path);
+        let _ephemeral_cleanup = RemoveFileOnDrop(ephemeral_path.clone());
+        let ephemeral_listener = UnixListener::bind(&ephemeral_path).unwrap();
+
+        let server_task = tokio::spawn(run_with_listeners(
+            ProtocolListeners::new().with(Protocol::Ssh, ephemeral_listener),
+            KeyroostAgentOptions {
+                connection_mode: ConnectionMode::Ephemeral,
+                idle_timeout: None,
+                exit_on_idle: false,
+                pin_cache: PinCacheStrategy::Memory {
+                    ttl: Duration::from_millis(30),
+                    max_ttl: None,
+                },
+                ..Default::default()
+            },
+        ));
+
+        let stream = UnixStream::connect(&ephemeral_path).await.unwrap();
+        stream.writable().await.unwrap();
+        let req = [0_u8, 0, 0, 1, 11];
+        assert_eq!(stream.try_write(&req).unwrap(), req.len());
+        stream.readable().await.unwrap();
+        let mut buf = [0_u8; 32];
+        assert!(stream.try_read(&mut buf).unwrap() >= 5);
+
+        server_task.abort();
+        let err = server_task.await.unwrap_err();
+        assert!(err.is_cancelled());
     }
 }
