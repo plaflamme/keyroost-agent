@@ -162,6 +162,28 @@
         "type": "github"
       }
     },
+    "nix-darwin": {
+      "inputs": {
+        "nixpkgs": [
+          "sftcrd",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1795747999,
+        "narHash": "sha256-VTPsIOYem/zQCO1QF3cpa4pLg2EoexjX5R1u3fs3L4k=",
+        "owner": "nix-darwin",
+        "repo": "nix-darwin",
+        "rev": "594c680c429be020d7130cc2b17d43c4760d17c7",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nix-darwin",
+        "ref": "master",
+        "repo": "nix-darwin",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1793110635,
@@ -272,11 +294,11 @@
     },
     "nixpkgs_4": {
       "locked": {
-        "lastModified": 1795234589,
-        "narHash": "sha256-f/VVvxf5RsQgWVhUtefoca5ktVg0DA2bnkMOcmSnozo=",
+        "lastModified": 1795761588,
+        "narHash": "sha256-lyvlcjA/bJySrgwKiEoIYFNkDJM6aOck6/9gGRm9He4=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "2786a2a72088ecf32aea5b3ec52099e6a7cff78f",
+        "rev": "78cc855faf4382e44b781c23bf9f456b924ef0e2",
         "type": "github"
       },
       "original": {
@@ -375,11 +397,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795253373,
-        "narHash": "sha256-Vg6Sg8gJCDG9qpVEdOZX+72Z50MLwdnwtfZ8FNBwiYI=",
+        "lastModified": 1795860178,
+        "narHash": "sha256-ohgonNy3+RvquNpQVDOiI7lanO246mw1qZ/RaBIXUFE=",
         "owner": "oxalica",
         "repo": "rust-overlay",
-        "rev": "52db20539ec0ba063479d66092992d9efcf456ff",
+        "rev": "f88aa8dea8f4136a0897fd7baddb3a07481f29f6",
         "type": "github"
       },
       "original": {
@@ -392,16 +414,17 @@
       "inputs": {
         "flake-parts": "flake-parts_3",
         "keyroost": "keyroost_2",
+        "nix-darwin": "nix-darwin",
         "nixpkgs": "nixpkgs_4",
         "rust-flake": "rust-flake_2",
         "rust-overlay": "rust-overlay_2"
       },
       "locked": {
-        "lastModified": 1795322324,
-        "narHash": "sha256-DmmejtixALscwWy5emPV755Q7MCPKTGqu+Api/lEKig=",
+        "lastModified": 1795982084,
+        "narHash": "sha256-JvO3zRVJ6demlqbX675MX+mtIEVZaP9AiRcAZhCievQ=",
         "owner": "plaflamme",
         "repo": "sftcrd",
-        "rev": "dfe8aadd8814163f9084a7212da98d52fec51a03",
+        "rev": "ee6a3bae96a69fbe7728851ee6e48c43ec1e4577",
         "type": "github"
       },
       "original": {

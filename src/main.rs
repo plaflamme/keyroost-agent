@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::os::unix::io::FromRawFd;
 #[cfg(target_os = "linux")]
-use std::os::unix::io::{FromRawFd, IntoRawFd};
+use std::os::unix::io::IntoRawFd;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -363,6 +365,21 @@ fn resolve_systemd_protocol(name: &str) -> Result<Protocol, String> {
     })
 }
 
+/// Converts an owned Unix-domain socket file descriptor into a nonblocking Tokio listener.
+///
+/// # Safety
+///
+/// `raw_fd` must be a valid, open, uniquely owned `PF_UNIX` socket file descriptor.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+unsafe fn unix_listener_from_raw_fd(
+    raw_fd: std::os::unix::io::RawFd,
+) -> std::io::Result<tokio::net::UnixListener> {
+    // SAFETY: Caller guarantees `raw_fd` is a valid, uniquely owned `PF_UNIX` socket fd.
+    let std_listener = unsafe { std::os::unix::net::UnixListener::from_raw_fd(raw_fd) };
+    std_listener.set_nonblocking(true)?;
+    tokio::net::UnixListener::from_std(std_listener)
+}
+
 #[cfg(target_os = "linux")]
 fn systemd_listeners() -> Result<Option<ProtocolListeners>, Box<dyn std::error::Error>> {
     use libsystemd::activation::{IsType as _, receive_descriptors_with_names};
@@ -395,9 +412,7 @@ fn systemd_listeners() -> Result<Option<ProtocolListeners>, Box<dyn std::error::
         let raw_fd = fd.into_raw_fd();
         // SAFETY: `receive_descriptors_with_names` validated and transferred
         // ownership of this `PF_UNIX` file descriptor.
-        let std_listener = unsafe { std::os::unix::net::UnixListener::from_raw_fd(raw_fd) };
-        std_listener.set_nonblocking(true)?;
-        let listener = tokio::net::UnixListener::from_std(std_listener)?;
+        let listener = unsafe { unix_listener_from_raw_fd(raw_fd) }?;
         if listeners.insert(proto, listener).is_some() {
             return Err(format!(
                 "Duplicate systemd socket protocol '{}' in LISTEN_FDNAMES",
@@ -410,8 +425,58 @@ fn systemd_listeners() -> Result<Option<ProtocolListeners>, Box<dyn std::error::
     Ok(Some(listeners))
 }
 
-#[cfg(not(target_os = "linux"))]
-fn systemd_listeners() -> Result<Option<ProtocolListeners>, Box<dyn std::error::Error>> {
+#[cfg(target_os = "macos")]
+fn launchd_listeners() -> Result<Option<ProtocolListeners>, Box<dyn std::error::Error>> {
+    let mut listeners = ProtocolListeners::new();
+
+    for &proto in Protocol::ALL {
+        let fds = match raunch::activate_socket(proto.name()) {
+            Ok(fds) => fds,
+            Err(raunch::Error::NotManaged) => return Ok(None),
+            Err(raunch::Error::NotInPlist) => continue,
+            Err(err) => {
+                return Err(format!(
+                    "Failed to activate launchd socket '{}': {err}",
+                    proto.name()
+                )
+                .into());
+            }
+        };
+
+        let [raw_fd] = *fds.as_slice() else {
+            return Err(format!(
+                "Expected exactly 1 launchd socket fd for '{}', got {}",
+                proto.name(),
+                fds.len()
+            )
+            .into());
+        };
+
+        // SAFETY: `raunch::activate_socket` returned a valid, newly activated
+        // file descriptor owned by this process for the named launchd socket.
+        let listener = unsafe { unix_listener_from_raw_fd(raw_fd) }?;
+        listeners.insert(proto, listener);
+    }
+
+    if listeners.is_empty() {
+        return Ok(None);
+    }
+
+    Ok(Some(listeners))
+}
+
+#[cfg(target_os = "linux")]
+fn activated_listeners() -> Result<Option<ProtocolListeners>, Box<dyn std::error::Error>> {
+    systemd_listeners()
+}
+
+#[cfg(target_os = "macos")]
+fn activated_listeners() -> Result<Option<ProtocolListeners>, Box<dyn std::error::Error>> {
+    launchd_listeners()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn activated_listeners() -> Result<Option<ProtocolListeners>, Box<dyn std::error::Error>> {
     Ok(None)
 }
 
@@ -435,14 +500,14 @@ fn select_reader(
 
 enum SocketSource {
     Cli(ProtocolSockets),
-    Systemd(ProtocolListeners),
+    Activated(ProtocolListeners),
 }
 
 impl SocketSource {
     fn enabled_protocols(&self) -> BTreeSet<Protocol> {
         match self {
             Self::Cli(sockets) => sockets.protocols(),
-            Self::Systemd(listeners) => listeners.protocols(),
+            Self::Activated(listeners) => listeners.protocols(),
         }
     }
 }
@@ -452,11 +517,11 @@ fn resolve_socket_source(
 ) -> Result<SocketSource, Box<dyn std::error::Error>> {
     if !sockets.is_empty() {
         Ok(SocketSource::Cli(sockets))
-    } else if let Some(listeners) = systemd_listeners()? {
-        Ok(SocketSource::Systemd(listeners))
+    } else if let Some(listeners) = activated_listeners()? {
+        Ok(SocketSource::Activated(listeners))
     } else {
         Err(
-            "Either --ssh-socket, --gpg-socket, or systemd socket activation (LISTEN_FDS) is required."
+            "Either --ssh-socket, --gpg-socket, or systemd (LISTEN_FDS) / launchd socket activation is required."
                 .into(),
         )
     }
@@ -581,7 +646,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         SocketSource::Cli(sockets) => {
             keyroost_agent::run_protocols(sockets, agent_options).await?;
         }
-        SocketSource::Systemd(listeners) => {
+        SocketSource::Activated(listeners) => {
             keyroost_agent::run_with_listeners(
                 listeners,
                 KeyroostAgentOptions {

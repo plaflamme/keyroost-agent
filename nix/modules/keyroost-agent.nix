@@ -9,6 +9,34 @@ let
   enabledSockets =
     lib.optional cfg.ssh.enable "keyroost-agent-ssh.socket"
     ++ lib.optional cfg.gpg.enable "keyroost-agent-gpg.socket";
+
+  verbosityFlag = {
+    off = "-q";
+    error = null;
+    warn = "-v";
+    info = "-vv";
+    debug = "-vvv";
+    trace = "-vvvv";
+  }.${cfg.logLevel};
+
+  agentArgs =
+    [ "${cfg.package}/bin/keyroost-agent" ]
+    ++ lib.optional (verbosityFlag != null) verbosityFlag
+    ++ lib.optional (cfg.gpg.version != null) "--gpg-version=${cfg.gpg.version}"
+    ++ lib.optional (cfg.reader != null) "--reader=${cfg.reader}"
+    ++ lib.optional (cfg.applets != "auto") "--applet=${cfg.applets}"
+    ++ lib.optionals (cfg.pivSlots != null) (map (slot: "--piv-slot=${slot}") cfg.pivSlots)
+    ++ lib.optional (cfg.connection != "auto") "--connection=${cfg.connection}"
+    ++ lib.optional (cfg.idleTimeout != null) "--idle-timeout=${cfg.idleTimeout}"
+    ++ lib.optional (
+      cfg.pinentry.package != null
+    ) "--pinentry=${lib.getExe' cfg.pinentry.package cfg.pinentry.program}"
+    ++ lib.optional (cfg.pinCache.mode != "none") "--pin-cache=${cfg.pinCache.mode}"
+    ++ lib.optional (cfg.pinCache.ttl != null) "--pin-cache-ttl=${cfg.pinCache.ttl}"
+    ++ lib.optional (cfg.pinCache.maxTtl != null) "--pin-cache-max-ttl=${cfg.pinCache.maxTtl}";
+
+  darwinSocketPath =
+    socket: if lib.hasPrefix "/" socket then socket else "${config.home.homeDirectory}/${socket}";
 in
 {
   imports = [
@@ -19,7 +47,7 @@ in
   ];
 
   options.services.keyroost-agent = {
-    enable = lib.mkEnableOption "the socket-activated keyroost-agent systemd user service";
+    enable = lib.mkEnableOption "the socket-activated keyroost-agent user service";
 
     package = lib.mkOption {
       type = lib.types.package;
@@ -32,7 +60,7 @@ in
         default = true;
         description = ''
           Whether to enable the SSH agent protocol socket
-          (`keyroost-agent-ssh.socket`).
+          (`keyroost-agent-ssh.socket` on Linux, `ssh` launchd socket on macOS).
         '';
       };
 
@@ -42,7 +70,8 @@ in
         example = "keyroost-agent/my.socket";
         description = ''
           The SSH agent's socket; interpreted as a suffix to {env}`$XDG_RUNTIME_DIR`
-          on Linux.
+          on Linux, or relative to `home.homeDirectory` on macOS (unless an
+          absolute path is given).
         '';
       };
     };
@@ -53,7 +82,7 @@ in
         default = false;
         description = ''
           Whether to enable the GPG agent (Assuan) protocol socket
-          (`keyroost-agent-gpg.socket`).
+          (`keyroost-agent-gpg.socket` on Linux, `gpg` launchd socket on macOS).
         '';
       };
 
@@ -63,7 +92,8 @@ in
         example = "keyroost-agent/gpg.socket";
         description = ''
           The GPG agent's socket; interpreted as a suffix to {env}`$XDG_RUNTIME_DIR`
-          on Linux.
+          on Linux, or relative to `home.homeDirectory` on macOS (unless an
+          absolute path is given).
         '';
       };
 
@@ -241,17 +271,25 @@ in
       enable = true;
       initialization =
         let
-          socketPath = "\${XDG_RUNTIME_DIR}/${cfg.ssh.socket}";
+          socketPath =
+            if pkgs.stdenv.hostPlatform.isLinux then
+              "\${XDG_RUNTIME_DIR}/${cfg.ssh.socket}"
+            else
+              darwinSocketPath cfg.ssh.socket;
         in
         {
           bash = ''export SSH_AUTH_SOCK="${socketPath}"'';
           fish = ''set -x SSH_AUTH_SOCK "${socketPath}"'';
-          nushell = "$env.SSH_AUTH_SOCK = $env.XDG_RUNTIME_DIR/${cfg.ssh.socket}";
+          nushell =
+            if pkgs.stdenv.hostPlatform.isLinux then
+              "$env.SSH_AUTH_SOCK = $env.XDG_RUNTIME_DIR/${cfg.ssh.socket}"
+            else
+              ''$env.SSH_AUTH_SOCK = "${socketPath}"'';
         };
-      systemd.socketProviderUnit = "keyroost-agent.service";
+      systemd.socketProviderUnit = lib.mkIf pkgs.stdenv.hostPlatform.isLinux "keyroost-agent.service";
     };
 
-    systemd.user = {
+    systemd.user = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
       sockets = {
         "keyroost-agent-ssh" = lib.mkIf cfg.ssh.enable {
           Unit.Description = "keyroost-agent SSH socket activation";
@@ -287,44 +325,35 @@ in
           RefuseManualStart = true;
         };
         Service = {
-          ExecStart =
-            let
-              verbosityFlag = {
-                off = "-q";
-                error = null;
-                warn = "-v";
-                info = "-vv";
-                debug = "-vvv";
-                trace = "-vvvv";
-              }.${cfg.logLevel};
-            in
-            lib.concatStringsSep " " (
-              [ "${cfg.package}/bin/keyroost-agent" ]
-              ++ lib.optional (verbosityFlag != null) verbosityFlag
-              ++ lib.optional (
-                cfg.gpg.version != null
-              ) "--gpg-version=${lib.escapeShellArg cfg.gpg.version}"
-              ++ lib.optional (cfg.reader != null) "--reader=${lib.escapeShellArg cfg.reader}"
-              ++ lib.optional (cfg.applets != "auto") "--applet=${cfg.applets}"
-              ++ lib.optionals (cfg.pivSlots != null) (
-                map (slot: "--piv-slot=${lib.escapeShellArg slot}") cfg.pivSlots
-              )
-              ++ lib.optional (cfg.connection != "auto") "--connection=${cfg.connection}"
-              ++ lib.optional (
-                cfg.idleTimeout != null
-              ) "--idle-timeout=${lib.escapeShellArg cfg.idleTimeout}"
-              ++ lib.optional (
-                cfg.pinentry.package != null
-              ) "--pinentry=${lib.getExe' cfg.pinentry.package cfg.pinentry.program}"
-              ++ lib.optional (cfg.pinCache.mode != "none") "--pin-cache=${cfg.pinCache.mode}"
-              ++ lib.optional (
-                cfg.pinCache.ttl != null
-              ) "--pin-cache-ttl=${lib.escapeShellArg cfg.pinCache.ttl}"
-              ++ lib.optional (
-                cfg.pinCache.maxTtl != null
-              ) "--pin-cache-max-ttl=${lib.escapeShellArg cfg.pinCache.maxTtl}"
-            );
+          ExecStart = lib.concatMapStringsSep " " lib.escapeShellArg agentArgs;
         };
+      };
+    };
+
+    launchd.agents.keyroost-agent = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
+      enable = true;
+      config = {
+        ProgramArguments = agentArgs;
+        ProcessType = "Background";
+        # KeepAlive is intentionally unset so idle exit works cleanly and launchd
+        # restarts the agent on the next socket connection.
+        # SockPathName implies SockFamily = "Unix" (Home Manager's SockFamily
+        # option only accepts "IPv4" | "IPv6").
+        Sockets =
+          lib.optionalAttrs cfg.ssh.enable {
+            ssh = {
+              SockType = "stream";
+              SockPathName = darwinSocketPath cfg.ssh.socket;
+              SockPathMode = 384; # 0600 in decimal; property lists do not support octal
+            };
+          }
+          // lib.optionalAttrs cfg.gpg.enable {
+            gpg = {
+              SockType = "stream";
+              SockPathName = darwinSocketPath cfg.gpg.socket;
+              SockPathMode = 384; # 0600 in decimal; property lists do not support octal
+            };
+          };
       };
     };
   };

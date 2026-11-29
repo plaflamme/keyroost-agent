@@ -34,5 +34,8 @@ zeroize = { version = "1", default-features = false, features = ["alloc"] }
 libsystemd = "0.7"
 prctl = "1"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+raunch = "1.0"
+
 [lints.clippy]
 pedantic = "warn"
