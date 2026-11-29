@@ -3,7 +3,7 @@
 [![check](https://github.com/plaflamme/keyroost-agent/actions/workflows/check.yaml/badge.svg)](https://github.com/plaflamme/keyroost-agent/actions/workflows/check.yaml)
 [![rustdoc](https://img.shields.io/badge/docs-rustdoc-blue)](https://plaflamme.github.io/keyroost-agent/rustdoc/index.html)
 
-`keyroost-agent` is a pure-Rust SSH (`ssh-agent`) and GPG (`gpg-agent`) agent backed by smart-card PIV and OpenPGP identities using [keyroost](https://github.com/framefilter/keyroost) APIs. It can run as a socket-activated Home Manager systemd user service or as a standalone binary, serving SSH, GPG, or both protocols concurrently.
+`keyroost-agent` is a pure-Rust SSH (`ssh-agent`) and GPG (`gpg-agent`) agent backed by smart-card PIV and OpenPGP identities using [keyroost](https://github.com/framefilter/keyroost) APIs. It can run as a socket-activated Home Manager service (`systemd` on Linux, `launchd` on macOS) or as a standalone binary, serving SSH, GPG, or both protocols concurrently.
 
 ## Features
 
@@ -15,8 +15,10 @@
   - **Shared Session**: When SSH and GPG are both enabled on the OpenPGP applet, both protocols share a single persistent card session, PIN cache, and idle timer
 - **Pinentry Integration**:
   - Prompts for smart-card PINs via `pinentry` (configurable binary or system default)
-- **Systemd Socket Activation**:
-  - Supports single- and multi-socket activation via `LISTEN_FDS` / `LISTEN_PID` / `LISTEN_FDNAMES` (such as `LISTEN_FDNAMES=ssh:gpg`) in addition to `--ssh-socket <PATH>` and `--gpg-socket <PATH>`
+- **Socket Activation (`systemd` & `launchd`)**:
+  - **Linux (`systemd`)**: Supports single- and multi-socket activation via `LISTEN_FDS` / `LISTEN_PID` / `LISTEN_FDNAMES` (such as `LISTEN_FDNAMES=ssh:gpg`)
+  - **macOS (`launchd`)**: Supports named `ssh` and `gpg` sockets in the `Sockets` plist dictionary via `launch_activate_socket`
+  - **Standalone**: Direct socket binding via `--ssh-socket <PATH>` and `--gpg-socket <PATH>`
 - **Smart-Card Connection Modes**:
   - Persistent single-applet connections using native on-card PIN state, or ephemeral connections for card sharing and dual-applet use
 - **Opt-in PIN Caching**:
@@ -26,7 +28,7 @@
 
 ### Home Manager Module
 
-Enable `services.keyroost-agent` in your Home Manager configuration to install `keyroost-agent`, configure `SSH_AUTH_SOCK` (when SSH is enabled), and set up socket-activated systemd user units (`keyroost-agent-ssh.socket` and/or `keyroost-agent-gpg.socket`):
+Enable `services.keyroost-agent` in your Home Manager configuration to install `keyroost-agent`, configure `SSH_AUTH_SOCK` (when SSH is enabled), and set up socket activation (`systemd` user units `keyroost-agent-ssh.socket`, `keyroost-agent-gpg.socket`, and `keyroost-agent.service` on Linux; `launchd.agents.keyroost-agent` on macOS):
 
 ```nix
 {
@@ -52,20 +54,49 @@ Enable `services.keyroost-agent` in your Home Manager configuration to install `
 
 Refer to the [Home Manager module options](https://plaflamme.github.io/keyroost-agent/options.html) for all available settings.
 
+#### macOS (`nix-darwin` + Home Manager)
+
+On macOS, `services.keyroost-agent` configures `launchd.agents.keyroost-agent` instead of `systemd` user units:
+
+- **Socket paths**: `ssh.socket` (default `"keyroost-agent/ssh.socket"`) and `gpg.socket` (default `"gnupg/S.gpg-agent"`) are resolved relative to `home.homeDirectory` on macOS unless an absolute path (starting with `/`) is given. On Linux, they are resolved relative to `$XDG_RUNTIME_DIR`.
+- **`SSH_AUTH_SOCK`**: When `ssh.enable = true`, Home Manager's `sshAuthSock` option sets `SSH_AUTH_SOCK` to the resolved `ssh.socket` path (for example `${home.homeDirectory}/keyroost-agent/ssh.socket`) in supported shells (`bash`, `fish`, and `nushell`).
+- **Pinentry**: `services.keyroost-agent.pinentry.package` defaults to `null` (using `pinentry` from `PATH`). On macOS, configure `services.keyroost-agent.pinentry.package` with `pinentry-mac` (or pass `--pinentry` when running standalone) for native GUI PIN prompts and optional Keychain integration.
+
+```nix
+{
+  services.keyroost-agent = {
+    enable = true;
+    # Use pinentry-mac for native macOS PIN prompts:
+    pinentry.package = pkgs.pinentry_mac;
+    # Optional: align GPG socket with GnuPG's default ~/.gnupg/S.gpg-agent on macOS:
+    # gpg.enable = true;
+    # gpg.socket = ".gnupg/S.gpg-agent";
+  };
+}
+```
+
 ### GnuPG Setup
 
-When `services.keyroost-agent.gpg.enable = true`, `keyroost-agent` listens on `$XDG_RUNTIME_DIR/gnupg/S.gpg-agent` (configurable via `services.keyroost-agent.gpg.socket`) so `gpg` communicates directly with `keyroost-agent` instead of GnuPG's `gpg-agent` and `scdaemon`.
+When `services.keyroost-agent.gpg.enable = true`, `keyroost-agent` listens on `$XDG_RUNTIME_DIR/gnupg/S.gpg-agent` on Linux or `~/gnupg/S.gpg-agent` on macOS by default (configurable via `services.keyroost-agent.gpg.socket`) so `gpg` communicates directly with `keyroost-agent` instead of GnuPG's `gpg-agent` and `scdaemon`.
 
-1. **Disable GnuPG's own `gpg-agent` socket** so it does not conflict with `keyroost-agent-gpg.socket`:
+> **macOS note:** On macOS, `XDG_RUNTIME_DIR` is typically unset and `gpg` expects `S.gpg-agent` at `~/.gnupg/S.gpg-agent` (check with `gpgconf --list-dirs agent-socket`). Set `services.keyroost-agent.gpg.socket = ".gnupg/S.gpg-agent";` (or pass `--gpg-socket "$(gpgconf --list-dirs agent-socket)"` standalone) so `keyroost-agent` binds where `gpg` looks.
+
+1. **Disable GnuPG's own `gpg-agent` socket** so it does not conflict with `keyroost-agent`:
 
    ```nix
    services.gpg-agent.enable = false;
    ```
 
-   If a distribution-provided `gpg-agent.socket` user unit is already active, stop and disable it:
+   If a distribution-provided `gpg-agent.socket` user unit is already active on Linux, stop and disable it:
 
    ```bash
    systemctl --user disable --now gpg-agent.socket gpg-agent.service
+   ```
+
+   On macOS (or if `gpg-agent` is already running), stop any running instance with:
+
+   ```bash
+   gpgconf --kill gpg-agent
    ```
 
 2. **Import your public key into GnuPG** (GnuPG needs the public key metadata in its keyring to map OpenPGP keygrips to smart-card slots):
@@ -107,11 +138,19 @@ nix run github:plaflamme/keyroost-agent -- \
 cargo run -- --ssh-socket /tmp/keyroost-ssh.sock
 ```
 
-### Systemd Socket Activation
+### Socket Activation
 
-When neither `--ssh-socket` nor `--gpg-socket` is passed, `keyroost-agent` reads pre-bound sockets from systemd's `LISTEN_FDS`, `LISTEN_PID`, and `LISTEN_FDNAMES` environment variables. Each socket descriptor must be named `ssh` or `gpg` via `LISTEN_FDNAMES` (corresponding to `FileDescriptorName=ssh` and `FileDescriptorName=gpg` in the socket units, e.g. `LISTEN_FDNAMES=ssh`, `LISTEN_FDNAMES=gpg`, or `LISTEN_FDNAMES=ssh:gpg`).
+#### Linux (`systemd`)
+
+When neither `--ssh-socket` nor `--gpg-socket` is passed on Linux, `keyroost-agent` reads pre-bound sockets from systemd's `LISTEN_FDS`, `LISTEN_PID`, and `LISTEN_FDNAMES` environment variables. Each socket descriptor must be named `ssh` or `gpg` via `LISTEN_FDNAMES` (corresponding to `FileDescriptorName=ssh` and `FileDescriptorName=gpg` in the socket units, e.g. `LISTEN_FDNAMES=ssh`, `LISTEN_FDNAMES=gpg`, or `LISTEN_FDNAMES=ssh:gpg`).
 
 The Home Manager module configures `keyroost-agent-ssh.socket` (`FileDescriptorName=ssh`) and `keyroost-agent-gpg.socket` (`FileDescriptorName=gpg`) targeting `keyroost-agent.service` automatically.
+
+#### macOS (`launchd`)
+
+When neither `--ssh-socket` nor `--gpg-socket` is passed on macOS, `keyroost-agent` activates pre-bound sockets from `launchd` via `launch_activate_socket` using the named sockets `ssh` and `gpg` in the `Sockets` plist dictionary.
+
+The Home Manager module configures `launchd.agents.keyroost-agent` with `Sockets.ssh` and/or `Sockets.gpg` automatically, leaving `KeepAlive` unset so idle exit works cleanly and `launchd` restarts the agent on the next socket connection.
 
 ## Applets, Connections & PIN Caching
 
@@ -143,7 +182,7 @@ By default (`--applet=auto`, `--connection=auto`), `keyroost-agent` probes the c
 - **On-card PIN caching**: Keeps the card unlocked across signing and decryption operations without storing the PIN in agent RAM (PIV `Once`/`Default` slots; OpenPGP `PW1_OTHER` and `PW1_SIGN`, unless Force Signature PIN is enabled on the card).
 - **Single-applet only**: Cannot be used when both PIV and OpenPGP applets are active, because switching applets resets on-card PIN verification. (Dual-protocol SSH + GPG using only OpenPGP *does* support `persistent` mode.)
 - **Exclusive card access**: While a persistent session is open, other PC/SC tools (`ykman`, `keyroostctl`, or GnuPG's `scdaemon`) cannot access the card.
-- **Idle timeout (`--idle-timeout` / `idleTimeout`, default `30m`, `0` disables)**: Automatically releases the persistent session after inactivity across all active protocols. Under systemd socket activation, the agent exits cleanly on idle and systemd restarts it on the next request. When running standalone (`--ssh-socket` / `--gpg-socket`), it disconnects the card session in-place while continuing to listen on the sockets.
+- **Idle timeout (`--idle-timeout` / `idleTimeout`, default `30m`, `0` disables)**: Automatically releases the persistent session after inactivity across all active protocols. Under `systemd` or `launchd` socket activation, the agent exits cleanly on idle and the service manager restarts it on the next request. When running standalone (`--ssh-socket` / `--gpg-socket`), it disconnects the card session in-place while continuing to listen on the sockets.
 - **Manual release**: Running `ssh-add -D`, locking the SSH agent, or sending `CLEAR_PASSPHRASE` / `RELOADAGENT` via GPG (for example `gpg-connect-agent reloadagent /bye`) immediately disconnects the persistent session (and clears any cached PINs).
 
 #### Ephemeral
@@ -279,8 +318,8 @@ keyroost-agent --ssh-socket /tmp/keyroost-ssh.sock \
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `-s, --ssh-socket <PATH>` (alias `--socket`) | systemd `LISTEN_FDS` | Bind the SSH agent to the specified Unix-domain socket instead of using systemd socket activation |
-| `--gpg-socket <PATH>` | systemd `LISTEN_FDS` | Bind the GPG (`gpg-agent`) Assuan server to the specified Unix-domain socket instead of using systemd socket activation |
+| `-s, --ssh-socket <PATH>` (alias `--socket`) | `systemd` `LISTEN_FDS` / `launchd` `Sockets` | Bind the SSH agent to the specified Unix-domain socket instead of using `systemd` or `launchd` socket activation |
+| `--gpg-socket <PATH>` | `systemd` `LISTEN_FDS` / `launchd` `Sockets` | Bind the GPG (`gpg-agent`) Assuan server to the specified Unix-domain socket instead of using `systemd` or `launchd` socket activation |
 | `--gpg-version <VERSION>` | `2.4.9` | Version reported by the GPG agent for `GETINFO version` and `SCD GETINFO version` (e.g. `2.5.1`), to match your `gpg` client |
 | `-r, --reader <READER>` | — | Filter PC/SC smart-card reader by case-insensitive substring |
 | `-p, --pinentry <PINENTRY>` | system default | Path or name of the `pinentry` binary to use for PIN prompts |
