@@ -340,7 +340,6 @@ impl Cli {
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
 fn supported_protocol_names() -> String {
     Protocol::ALL
         .iter()
