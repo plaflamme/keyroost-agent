@@ -746,12 +746,19 @@ fn sign_with_policy(
     match pin_policy {
         Some(PinPolicy::Never) => Ok(Some(signer.sign(slot, alg, prepared)?)),
         Some(PinPolicy::Always) => {
+            let default_desc = prompt_desc.is_none().then(|| match serial {
+                Some(serial) => format!(
+                    "Please unlock PIV slot {:02x} on card {serial}",
+                    slot.key_ref()
+                ),
+                None => format!("Please unlock PIV slot {:02x}", slot.key_ref()),
+            });
             if !pin_provider.verify_pin(
                 PinRequest {
                     applet: Applet::Piv,
                     serial,
                     allow_cache: false,
-                    description: prompt_desc,
+                    description: prompt_desc.or(default_desc.as_deref()),
                     env: prompt_env,
                 },
                 &mut |pin| classify_piv_verify(signer.verify_pin(pin)),
@@ -904,6 +911,7 @@ mod tests {
         default_pin: Option<&'static str>,
         responses: Mutex<VecDeque<Option<&'static str>>>,
         calls: Mutex<Vec<(bool, Option<String>)>>,
+        descriptions: Mutex<Vec<Option<String>>>,
     }
 
     impl MockPinentry {
@@ -912,6 +920,7 @@ mod tests {
                 default_pin: pin,
                 responses: Mutex::new(VecDeque::new()),
                 calls: Mutex::new(Vec::new()),
+                descriptions: Mutex::new(Vec::new()),
             }
         }
 
@@ -920,6 +929,7 @@ mod tests {
                 default_pin: None,
                 responses: Mutex::new(responses.into_iter().collect()),
                 calls: Mutex::new(Vec::new()),
+                descriptions: Mutex::new(Vec::new()),
             }
         }
 
@@ -929,6 +939,10 @@ mod tests {
 
         fn calls(&self) -> Vec<(bool, Option<String>)> {
             self.calls.lock().unwrap().clone()
+        }
+
+        fn descriptions(&self) -> Vec<Option<String>> {
+            self.descriptions.lock().unwrap().clone()
         }
     }
 
@@ -943,6 +957,10 @@ mod tests {
                 options.allow_external_cache,
                 options.error.map(ToOwned::to_owned),
             ));
+            self.descriptions
+                .lock()
+                .unwrap()
+                .push(options.description.map(ToOwned::to_owned));
             let pin = self
                 .responses
                 .lock()
@@ -1074,8 +1092,46 @@ mod tests {
 
         assert_eq!(res, Some(vec![4, 5, 6]));
         assert_eq!(provider.pinentry().prompts(), 1);
+        assert_eq!(
+            provider.pinentry().descriptions(),
+            vec![Some("Please unlock PIV slot 9c on card 1234".to_owned())]
+        );
         assert_eq!(signer.verifies, 1);
         assert_eq!(signer.signs, 1);
+
+        // Without serial, omit the card suffix; explicit prompt_desc still takes precedence.
+        sign_with_policy(
+            &mut signer,
+            Slot::Signature,
+            KeyAlg::EccP256,
+            b"msg",
+            Some(PinPolicy::Always),
+            None,
+            &provider,
+            None,
+            None,
+        )
+        .unwrap();
+        sign_with_policy(
+            &mut signer,
+            Slot::Signature,
+            KeyAlg::EccP256,
+            b"msg",
+            Some(PinPolicy::Always),
+            Some(1234),
+            &provider,
+            Some("Custom prompt"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            provider.pinentry().descriptions(),
+            vec![
+                Some("Please unlock PIV slot 9c on card 1234".to_owned()),
+                Some("Please unlock PIV slot 9c".to_owned()),
+                Some("Custom prompt".to_owned()),
+            ]
+        );
     }
 
     #[test]
