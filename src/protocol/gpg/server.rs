@@ -225,7 +225,8 @@ where
         let cmd = cmd_raw.to_ascii_uppercase();
         trace!(command = %cmd, "received GPG Assuan command");
 
-        let keep_open = handle_command(&cmd, args, &ctx, &mut state, &mut reader, &mut writer).await?;
+        let keep_open =
+            handle_command(&cmd, args, &ctx, &mut state, &mut reader, &mut writer).await?;
         ctx.idle_tracker.record_activity();
         if !keep_open {
             break;
@@ -773,7 +774,13 @@ async fn execute_sign<C: GpgCardBackend>(
     let expected_serial = if from_cache { cached.serial } else { None };
 
     let first_attempt = card
-        .sign_raw(cached.slot, expected_serial, &prepared, prompt_desc, prompt_env)
+        .sign_raw(
+            cached.slot,
+            expected_serial,
+            &prepared,
+            prompt_desc,
+            prompt_env,
+        )
         .await;
 
     let should_rescan = from_cache
@@ -837,7 +844,10 @@ fn prepare_sign_input(
     }
 }
 
-fn encode_gpg_signature(attrs: AlgorithmAttributes, raw_sig: &[u8]) -> Result<Vec<u8>, &'static str> {
+fn encode_gpg_signature(
+    attrs: AlgorithmAttributes,
+    raw_sig: &[u8],
+) -> Result<Vec<u8>, &'static str> {
     match attrs {
         AlgorithmAttributes::Rsa(_) => Ok(encode_rsa_sig(raw_sig)),
         AlgorithmAttributes::Ecc {
@@ -990,16 +1000,21 @@ async fn execute_decrypt<C: GpgCardBackend>(
     prompt_env: Option<&PinentryEnv>,
 ) -> Result<(AlgorithmAttributes, CardOperationOutcome<Vec<u8>>), (u32, String)> {
     let expected_serial = if from_cache { cached.serial } else { None };
-    let first_attempt =
-        run_decrypt_op(card, cached.attrs, expected_serial, enc_val, prompt_desc, prompt_env)
-            .await;
+    let first_attempt = run_decrypt_op(
+        card,
+        cached.attrs,
+        expected_serial,
+        enc_val,
+        prompt_desc,
+        prompt_env,
+    )
+    .await;
 
     let should_rescan = from_cache
         && (matches!(&first_attempt, Ok(CardOperationOutcome::NotFound))
-            || first_attempt
-                .as_ref()
-                .err()
-                .is_some_and(|err| matches!(err, DecryptOpError::Card(e) if e.is_transport_error())));
+            || first_attempt.as_ref().err().is_some_and(
+                |err| matches!(err, DecryptOpError::Card(e) if e.is_transport_error()),
+            ));
 
     if !should_rescan {
         let outcome = first_attempt.map_err(DecryptOpError::into_assuan)?;
@@ -1330,7 +1345,8 @@ mod tests {
         keys: Vec<OpenPgpKeyInfo>,
         list_calls: usize,
         disconnect_calls: usize,
-        sign_responses: std::collections::VecDeque<Result<CardOperationOutcome<Vec<u8>>, crate::Error>>,
+        sign_responses:
+            std::collections::VecDeque<Result<CardOperationOutcome<Vec<u8>>, crate::Error>>,
         rsa_decrypt_responses:
             std::collections::VecDeque<Result<CardOperationOutcome<Vec<u8>>, crate::Error>>,
         ecdh_decrypt_responses:
@@ -1413,10 +1429,7 @@ mod tests {
         ) -> impl std::future::Future<Output = Result<OpenPgpCardStatus, crate::Error>> + Send
         {
             let st = self.state.lock().unwrap();
-            let aid = st
-                .keys
-                .first()
-                .map_or_else(test_aid, |k| k.aid.clone());
+            let aid = st.keys.first().map_or_else(test_aid, |k| k.aid.clone());
             let mut status = OpenPgpCardStatus {
                 reader: "Mock Reader 00 00".to_owned(),
                 aid,
@@ -1446,7 +1459,8 @@ mod tests {
         fn list_keys(
             &self,
             _slots: &[KeyCrt],
-        ) -> impl std::future::Future<Output = Result<Vec<OpenPgpKeyInfo>, crate::Error>> + Send {
+        ) -> impl std::future::Future<Output = Result<Vec<OpenPgpKeyInfo>, crate::Error>> + Send
+        {
             let mut st = self.state.lock().unwrap();
             st.list_calls += 1;
             std::future::ready(Ok(st.keys.clone()))
@@ -1459,9 +1473,8 @@ mod tests {
             data: &[u8],
             prompt_desc: Option<&str>,
             prompt_env: Option<&PinentryEnv>,
-        ) -> impl std::future::Future<
-            Output = Result<CardOperationOutcome<Vec<u8>>, crate::Error>,
-        > + Send {
+        ) -> impl std::future::Future<Output = Result<CardOperationOutcome<Vec<u8>>, crate::Error>> + Send
+        {
             let mut st = self.state.lock().unwrap();
             st.sign_calls.push(MockCallRecord {
                 slot: Some(slot),
@@ -1483,9 +1496,8 @@ mod tests {
             cryptogram: &[u8],
             prompt_desc: Option<&str>,
             prompt_env: Option<&PinentryEnv>,
-        ) -> impl std::future::Future<
-            Output = Result<CardOperationOutcome<Vec<u8>>, crate::Error>,
-        > + Send {
+        ) -> impl std::future::Future<Output = Result<CardOperationOutcome<Vec<u8>>, crate::Error>> + Send
+        {
             let mut st = self.state.lock().unwrap();
             st.rsa_decrypt_calls.push(MockCallRecord {
                 slot: None,
@@ -1507,9 +1519,8 @@ mod tests {
             ephemeral_point: &[u8],
             prompt_desc: Option<&str>,
             prompt_env: Option<&PinentryEnv>,
-        ) -> impl std::future::Future<
-            Output = Result<CardOperationOutcome<Vec<u8>>, crate::Error>,
-        > + Send {
+        ) -> impl std::future::Future<Output = Result<CardOperationOutcome<Vec<u8>>, crate::Error>> + Send
+        {
             let mut st = self.state.lock().unwrap();
             st.ecdh_decrypt_calls.push(MockCallRecord {
                 slot: None,
@@ -2029,7 +2040,9 @@ mod tests {
         let (x25519_info, x25519_kg) = x25519_key_info(KeyCrt::Auth, 7);
         let card = MockCard::new(vec![rsa_info, x25519_info]);
 
-        card.push_rsa_decrypt(Ok(CardOperationOutcome::Completed(b"rsa-session-key".to_vec())));
+        card.push_rsa_decrypt(Ok(CardOperationOutcome::Completed(
+            b"rsa-session-key".to_vec(),
+        )));
         card.push_ecdh_decrypt(Ok(CardOperationOutcome::Completed(vec![0x77; 32])));
 
         let (mut client, handle) = spawn_server(
@@ -2133,11 +2146,8 @@ mod tests {
     async fn clear_passphrase_and_reloadagent_clear_caches_and_disconnect() {
         let (sig_info, sig_kg) = ed25519_key_info(KeyCrt::Sign, 1);
         let card = MockCard::new(vec![sig_info]);
-        let (pin_provider, _sweeper) = MemoryCachedPinProvider::new(
-            SystemPinentry::default(),
-            Duration::from_secs(60),
-            None,
-        );
+        let (pin_provider, _sweeper) =
+            MemoryCachedPinProvider::new(SystemPinentry::default(), Duration::from_secs(60), None);
         let pin_provider = Arc::new(pin_provider);
         let key_cache = GpgKeyCache::new();
 

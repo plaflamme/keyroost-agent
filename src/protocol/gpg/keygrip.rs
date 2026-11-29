@@ -32,7 +32,11 @@ impl FromStr for Keygrip {
         let bytes = s.as_bytes();
         if bytes.len() != 40 {
             return Err(crate::Error::Other(
-                format!("invalid keygrip length: expected 40 hex chars, got {}", s.len()).into(),
+                format!(
+                    "invalid keygrip length: expected 40 hex chars, got {}",
+                    s.len()
+                )
+                .into(),
             ));
         }
 
@@ -525,9 +529,11 @@ mod tests {
         assert!("".parse::<Keygrip>().is_err());
         assert!("4D8965".parse::<Keygrip>().is_err());
         assert!(format!("{hex}00").parse::<Keygrip>().is_err());
-        assert!("GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG"
-            .parse::<Keygrip>()
-            .is_err());
+        assert!(
+            "GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG"
+                .parse::<Keygrip>()
+                .is_err()
+        );
     }
 
     // Golden test vectors generated with GnuPG 2.4.9 / libgcrypt 1.12.4
@@ -778,10 +784,34 @@ mod tests {
 
         // Bad Ed25519 point length / wrong prefix
         assert!(compute_keygrip(ed_attrs, &PublicKey::Ecc { point: vec![0; 31] }).is_err());
-        assert!(compute_keygrip(ed_attrs, &PublicKey::Ecc { point: vec![0x04; 33] }).is_err());
+        assert!(
+            compute_keygrip(
+                ed_attrs,
+                &PublicKey::Ecc {
+                    point: vec![0x04; 33]
+                }
+            )
+            .is_err()
+        );
 
         // Bad NIST P-256 point length / missing 0x04 prefix
-        assert!(compute_keygrip(p256_attrs, &PublicKey::Ecc { point: vec![0x04; 64] }).is_err());
-        assert!(compute_keygrip(p256_attrs, &PublicKey::Ecc { point: vec![0x02; 65] }).is_err());
+        assert!(
+            compute_keygrip(
+                p256_attrs,
+                &PublicKey::Ecc {
+                    point: vec![0x04; 64]
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            compute_keygrip(
+                p256_attrs,
+                &PublicKey::Ecc {
+                    point: vec![0x02; 65]
+                }
+            )
+            .is_err()
+        );
     }
 }

@@ -126,7 +126,10 @@ impl<Req, Res, E> PersistentWorker<Req, Res, E> {
             return;
         };
         let (reply_tx, reply_rx) = oneshot::channel();
-        if tx.send(WorkerMessage::Disconnect { reply: reply_tx }).is_ok() {
+        if tx
+            .send(WorkerMessage::Disconnect { reply: reply_tx })
+            .is_ok()
+        {
             let _ = reply_rx.await;
         }
     }
@@ -151,7 +154,9 @@ fn serve_in_transaction<Req, Res, E>(
             Some(pair) => pair,
             None => match rx.recv() {
                 Ok(WorkerMessage::Request { request, reply }) => (request, reply),
-                Ok(WorkerMessage::Disconnect { reply }) => return TransactionExit::Disconnect(reply),
+                Ok(WorkerMessage::Disconnect { reply }) => {
+                    return TransactionExit::Disconnect(reply);
+                }
                 Err(_) => return TransactionExit::Closed,
             },
         };
@@ -221,7 +226,11 @@ fn with_piv_transaction<R>(
         .clone();
     let result = PivSession::with_cached_transaction(reader, snapshot, |session| {
         let res = f(session);
-        let next_state = if res.as_ref().err().is_some_and(crate::Error::is_transport_error) {
+        let next_state = if res
+            .as_ref()
+            .err()
+            .is_some_and(crate::Error::is_transport_error)
+        {
             PivSessionState::default()
         } else {
             session.state()

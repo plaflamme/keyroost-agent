@@ -32,9 +32,7 @@ type GpgKeyCache = Cache<Keygrip, GpgCachedKey>;
 /// Internal card backend abstraction allowing the Assuan server loop to be
 /// unit-tested with a mock card.
 pub(crate) trait GpgCardBackend: Clone + Send + Sync + 'static {
-    fn card_status(
-        &self,
-    ) -> impl Future<Output = Result<OpenPgpCardStatus, crate::Error>> + Send;
+    fn card_status(&self) -> impl Future<Output = Result<OpenPgpCardStatus, crate::Error>> + Send;
 
     fn list_keys(
         &self,
@@ -70,9 +68,7 @@ pub(crate) trait GpgCardBackend: Clone + Send + Sync + 'static {
 }
 
 impl GpgCardBackend for OpenPgpCard {
-    fn card_status(
-        &self,
-    ) -> impl Future<Output = Result<OpenPgpCardStatus, crate::Error>> + Send {
+    fn card_status(&self) -> impl Future<Output = Result<OpenPgpCardStatus, crate::Error>> + Send {
         OpenPgpCard::card_status(self)
     }
 

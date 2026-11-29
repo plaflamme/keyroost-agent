@@ -717,12 +717,10 @@ mod tests {
         let default_cli = Cli::try_parse_from(["keyroost-agent"]).unwrap();
         assert_eq!(default_cli.gpg_version, None);
 
-        let custom =
-            Cli::try_parse_from(["keyroost-agent", "--gpg-version", "2.4.9"]).unwrap();
+        let custom = Cli::try_parse_from(["keyroost-agent", "--gpg-version", "2.4.9"]).unwrap();
         assert_eq!(custom.gpg_version.as_deref(), Some("2.4.9"));
 
-        let beta =
-            Cli::try_parse_from(["keyroost-agent", "--gpg-version=2.5.1-beta1"]).unwrap();
+        let beta = Cli::try_parse_from(["keyroost-agent", "--gpg-version=2.5.1-beta1"]).unwrap();
         assert_eq!(beta.gpg_version.as_deref(), Some("2.5.1-beta1"));
 
         assert!(Cli::try_parse_from(["keyroost-agent", "--gpg-version", "2.4"]).is_err());

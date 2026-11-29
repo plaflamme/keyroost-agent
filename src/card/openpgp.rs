@@ -129,7 +129,9 @@ impl<S, St> PersistentSlot<S, St> {
             let (session, status) = open()?;
             *guard = Some(PersistentOpenPgp { session, status });
         }
-        let persistent = guard.as_mut().expect("persistent session initialized above");
+        let persistent = guard
+            .as_mut()
+            .expect("persistent session initialized above");
         let result = f(&mut persistent.session, &persistent.status);
         if result.as_ref().err().is_some_and(is_fatal) {
             tracing::debug!("dropping persistent OpenPGP session after transport error");
@@ -1421,7 +1423,9 @@ mod tests {
         // EdDSA (0x16) + Ed25519 OID (1.3.6.1.4.1.11591.15.1)
         let ed25519_raw = [0x16, 0x2B, 0x06, 0x01, 0x04, 0x01, 0xDA, 0x47, 0x0F, 0x01];
         // ECDH (0x12) + X25519 OID (1.3.6.1.4.1.3029.1.5.1)
-        let x25519_raw = [0x12, 0x2B, 0x06, 0x01, 0x04, 0x01, 0x97, 0x55, 0x01, 0x05, 0x01];
+        let x25519_raw = [
+            0x12, 0x2B, 0x06, 0x01, 0x04, 0x01, 0x97, 0x55, 0x01, 0x05, 0x01,
+        ];
 
         let aid = [
             0xD2, 0x76, 0x00, 0x01, 0x24, 0x01, 0x03, 0x04, 0x00, 0x06, 0x01, 0x02, 0x03, 0x04,

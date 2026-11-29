@@ -92,13 +92,22 @@ where
     for token in args.split_whitespace() {
         if let Some(demand) = token.strip_prefix("--demand=") {
             if !demand.eq_ignore_ascii_case("openpgp") {
-                return send_err(writer, GPG_ERR_NOT_IMPLEMENTED, "Unsupported card application")
-                    .await;
+                return send_err(
+                    writer,
+                    GPG_ERR_NOT_IMPLEMENTED,
+                    "Unsupported card application",
+                )
+                .await;
             }
         } else if token.starts_with("--") {
             // Ignore benign flags such as --all.
         } else if !token.eq_ignore_ascii_case("openpgp") {
-            return send_err(writer, GPG_ERR_NOT_IMPLEMENTED, "Unsupported card application").await;
+            return send_err(
+                writer,
+                GPG_ERR_NOT_IMPLEMENTED,
+                "Unsupported card application",
+            )
+            .await;
         }
     }
 
@@ -240,7 +249,12 @@ where
         } else if keyref.is_none() {
             keyref = Some(token);
         } else {
-            return send_err(writer, GPG_ERR_INV_DATA, "Too many arguments to SCD READKEY").await;
+            return send_err(
+                writer,
+                GPG_ERR_INV_DATA,
+                "Too many arguments to SCD READKEY",
+            )
+            .await;
         }
     }
 
@@ -765,9 +779,8 @@ mod tests {
             _data: &[u8],
             _prompt_desc: Option<&str>,
             _prompt_env: Option<&PinentryEnv>,
-        ) -> impl std::future::Future<
-            Output = Result<CardOperationOutcome<Vec<u8>>, crate::Error>,
-        > + Send {
+        ) -> impl std::future::Future<Output = Result<CardOperationOutcome<Vec<u8>>, crate::Error>> + Send
+        {
             std::future::ready(Ok(CardOperationOutcome::NotFound))
         }
 
@@ -777,9 +790,8 @@ mod tests {
             _cryptogram: &[u8],
             _prompt_desc: Option<&str>,
             _prompt_env: Option<&PinentryEnv>,
-        ) -> impl std::future::Future<
-            Output = Result<CardOperationOutcome<Vec<u8>>, crate::Error>,
-        > + Send {
+        ) -> impl std::future::Future<Output = Result<CardOperationOutcome<Vec<u8>>, crate::Error>> + Send
+        {
             std::future::ready(Ok(CardOperationOutcome::NotFound))
         }
 
@@ -789,9 +801,8 @@ mod tests {
             _ephemeral_point: &[u8],
             _prompt_desc: Option<&str>,
             _prompt_env: Option<&PinentryEnv>,
-        ) -> impl std::future::Future<
-            Output = Result<CardOperationOutcome<Vec<u8>>, crate::Error>,
-        > + Send {
+        ) -> impl std::future::Future<Output = Result<CardOperationOutcome<Vec<u8>>, crate::Error>> + Send
+        {
             std::future::ready(Ok(CardOperationOutcome::NotFound))
         }
 

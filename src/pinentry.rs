@@ -732,14 +732,14 @@ mod tests {
     fn pinentry_env_emits_present_options_in_assuan_format() {
         let responses = concat!(
             "OK Pleased to meet you\n",
-            "OK\n", // OPTION ttyname
-            "OK\n", // OPTION ttytype
-            "OK\n", // OPTION display
+            "OK\n",                           // OPTION ttyname
+            "OK\n",                           // OPTION ttytype
+            "OK\n",                           // OPTION display
             "ERR 536871187 Unknown option\n", // OPTION xauthority (ignored)
-            "OK\n", // OPTION lc-ctype
-            "OK\n", // OPTION lc-messages
-            "OK\n", // SETDESC
-            "OK\n", // SETPROMPT
+            "OK\n",                           // OPTION lc-ctype
+            "OK\n",                           // OPTION lc-messages
+            "OK\n",                           // SETDESC
+            "OK\n",                           // SETPROMPT
             "D 654321\n",
             "OK\n", // GETPIN
             "OK closing connection\n",
@@ -881,11 +881,8 @@ mod tests {
             ttyname: Some("/dev/pts/2".to_owned()),
             ..Default::default()
         };
-        let provider = DirectPinProvider::new(StubPinentry::new([
-            Some("123456"),
-            Some("wrong"),
-            None,
-        ]));
+        let provider =
+            DirectPinProvider::new(StubPinentry::new([Some("123456"), Some("wrong"), None]));
 
         let mut seen = Vec::new();
         let accepted = provider
@@ -927,7 +924,11 @@ mod tests {
                     description: None,
                     env: None,
                 },
-                &mut |_| Ok(PinVerifyResult::Rejected(crate::Error::Other("bad pin".into()))),
+                &mut |_| {
+                    Ok(PinVerifyResult::Rejected(crate::Error::Other(
+                        "bad pin".into(),
+                    )))
+                },
             )
             .unwrap_err();
         assert!(err.to_string().contains("bad pin"));
@@ -958,10 +959,8 @@ mod tests {
     fn external_cached_pin_provider_retries_once_on_rejected_when_cache_allowed() {
         use super::{ExternalCachedPinProvider, PinProvider, PinRequest, PinVerifyResult};
 
-        let provider = ExternalCachedPinProvider::new(StubPinentry::new([
-            Some("stale"),
-            Some("123456"),
-        ]));
+        let provider =
+            ExternalCachedPinProvider::new(StubPinentry::new([Some("stale"), Some("123456")]));
 
         let mut verified = Vec::new();
         let ok = provider
@@ -978,7 +977,9 @@ mod tests {
                     if pin == b"123456" {
                         Ok(PinVerifyResult::Accepted)
                     } else {
-                        Ok(PinVerifyResult::Rejected(crate::Error::Other("wrong".into())))
+                        Ok(PinVerifyResult::Rejected(crate::Error::Other(
+                            "wrong".into(),
+                        )))
                     }
                 },
             )
@@ -1024,14 +1025,19 @@ mod tests {
                     description: None,
                     env: None,
                 },
-                &mut |_| Ok(PinVerifyResult::Rejected(crate::Error::Other("wrong".into()))),
+                &mut |_| {
+                    Ok(PinVerifyResult::Rejected(crate::Error::Other(
+                        "wrong".into(),
+                    )))
+                },
             )
             .unwrap();
         assert!(!res);
         assert_eq!(cancel_retry.pinentry().calls().len(), 2);
 
         // Fatal error does not retry.
-        let fatal = ExternalCachedPinProvider::new(StubPinentry::new([Some("123456"), Some("999999")]));
+        let fatal =
+            ExternalCachedPinProvider::new(StubPinentry::new([Some("123456"), Some("999999")]));
         let err = fatal
             .verify_pin(
                 PinRequest {
@@ -1060,7 +1066,11 @@ mod tests {
                         description: None,
                         env: None,
                     },
-                    &mut |_| Ok(PinVerifyResult::Rejected(crate::Error::Other("wrong".into()))),
+                    &mut |_| {
+                        Ok(PinVerifyResult::Rejected(crate::Error::Other(
+                            "wrong".into(),
+                        )))
+                    },
                 )
                 .unwrap_err();
             assert!(err.to_string().contains("wrong"));

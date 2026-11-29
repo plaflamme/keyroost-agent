@@ -58,10 +58,16 @@ impl fmt::Display for SexpError {
                 "truncated atom at offset {offset}: declared {declared} bytes, only {remaining} remaining"
             ),
             Self::TrailingBytes { offset, count } => {
-                write!(f, "{count} trailing byte(s) after S-expression at offset {offset}")
+                write!(
+                    f,
+                    "{count} trailing byte(s) after S-expression at offset {offset}"
+                )
             }
             Self::MaxDepthExceeded => {
-                write!(f, "S-expression nesting depth exceeded limit of {MAX_NESTING_DEPTH}")
+                write!(
+                    f,
+                    "S-expression nesting depth exceeded limit of {MAX_NESTING_DEPTH}"
+                )
             }
             Self::InvalidStructure(msg) => write!(f, "invalid S-expression structure: {msg}"),
         }
@@ -232,9 +238,9 @@ fn split_tagged_list(sexp: &Sexp) -> Result<(&[u8], &[Sexp]), SexpError> {
     let items = sexp
         .as_list()
         .ok_or(SexpError::InvalidStructure("expected a list"))?;
-    let (head, tail) = items
-        .split_first()
-        .ok_or(SexpError::InvalidStructure("expected a non-empty tagged list"))?;
+    let (head, tail) = items.split_first().ok_or(SexpError::InvalidStructure(
+        "expected a non-empty tagged list",
+    ))?;
     let tag = head
         .as_atom()
         .ok_or(SexpError::InvalidStructure("expected an atom tag"))?;
@@ -262,14 +268,16 @@ fn extract_single_param(
                     "expected a single atom value for parameter",
                 ));
             };
-            let bytes = value
-                .as_atom()
-                .ok_or(SexpError::InvalidStructure("expected an atom value for parameter"))?;
+            let bytes = value.as_atom().ok_or(SexpError::InvalidStructure(
+                "expected an atom value for parameter",
+            ))?;
             found = Some(bytes.to_vec());
         } else if tag == b"flags" || tag == b"s" {
             // Optional metadata/session-key sublists are tolerated.
         } else {
-            return Err(SexpError::InvalidStructure("unexpected sublist in algorithm parameters"));
+            return Err(SexpError::InvalidStructure(
+                "unexpected sublist in algorithm parameters",
+            ));
         }
     }
 
@@ -283,7 +291,9 @@ fn extract_single_param(
 pub(crate) fn parse_enc_val(sexp: &Sexp) -> Result<EncVal, SexpError> {
     let (root_tag, children) = split_tagged_list(sexp)?;
     if root_tag != b"enc-val" {
-        return Err(SexpError::InvalidStructure("expected top-level enc-val list"));
+        return Err(SexpError::InvalidStructure(
+            "expected top-level enc-val list",
+        ));
     }
 
     let mut result: Option<EncVal> = None;
@@ -294,7 +304,9 @@ pub(crate) fn parse_enc_val(sexp: &Sexp) -> Result<EncVal, SexpError> {
             b"flags" | b"s" => {}
             b"rsa" => {
                 if result.is_some() {
-                    return Err(SexpError::InvalidStructure("duplicate algorithm in enc-val"));
+                    return Err(SexpError::InvalidStructure(
+                        "duplicate algorithm in enc-val",
+                    ));
                 }
                 let a = extract_single_param(
                     entries,
@@ -306,7 +318,9 @@ pub(crate) fn parse_enc_val(sexp: &Sexp) -> Result<EncVal, SexpError> {
             }
             b"ecdh" => {
                 if result.is_some() {
-                    return Err(SexpError::InvalidStructure("duplicate algorithm in enc-val"));
+                    return Err(SexpError::InvalidStructure(
+                        "duplicate algorithm in enc-val",
+                    ));
                 }
                 let e = extract_single_param(
                     entries,
@@ -317,7 +331,9 @@ pub(crate) fn parse_enc_val(sexp: &Sexp) -> Result<EncVal, SexpError> {
                 result = Some(EncVal::Ecdh { e });
             }
             _ => {
-                return Err(SexpError::InvalidStructure("unsupported algorithm in enc-val"));
+                return Err(SexpError::InvalidStructure(
+                    "unsupported algorithm in enc-val",
+                ));
             }
         }
     }
