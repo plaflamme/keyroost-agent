@@ -58,6 +58,7 @@ def run(
     env: dict[str, str] | None = None,
     input_bytes: bytes | None = None,
     check: bool = True,
+    timeout: float = 30.0,
 ) -> subprocess.CompletedProcess[str]:
     merged_env = os.environ.copy()
     if env:
@@ -69,6 +70,7 @@ def run(
         capture_output=True,
         text=True,
         check=check,
+        timeout=timeout,
     )
 
 
@@ -282,7 +284,11 @@ def check_idle_exit_and_reactivation(old_pid: int) -> None:
 
 
 def dump_diagnostics() -> None:
-    for path in (Path("/var/log/sftcrd.log"), PINENTRY_LOG):
+    for path in (
+        Path("/var/log/sftcrd.log"),
+        Path("/tmp/keyroost-agent.log"),
+        PINENTRY_LOG,
+    ):
         if path.exists():
             print(f"--- {path} ---", file=sys.stderr)
             print(path.read_text(errors="replace"), file=sys.stderr)

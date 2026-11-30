@@ -138,6 +138,10 @@
                     logLevel = "debug";
                     pinentry.package = import ./nix/checks/mock-pinentry.nix { inherit pkgs; };
                   };
+                  launchd.agents.keyroost-agent.config = {
+                    StandardOutPath = "/tmp/keyroost-agent.log";
+                    StandardErrorPath = "/tmp/keyroost-agent.log";
+                  };
                 };
               }
             )

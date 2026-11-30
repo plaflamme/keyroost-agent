@@ -37,6 +37,7 @@ jobs:
   macos-e2e:
     needs: [build]
     runs-on: macos-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v31
@@ -74,4 +75,4 @@ jobs:
           fi
           echo "/run/current-system/sw/bin" >> "$GITHUB_PATH"
       - name: Run macOS E2E test
-        run: python3 nix/checks/darwin/e2e.py
+        run: python3 -u nix/checks/darwin/e2e.py
