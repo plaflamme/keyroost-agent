@@ -10,47 +10,20 @@ let
   lib = pkgs.lib;
   darwinModule = sftcrd.darwinModules.sftcrd;
   mockPinentry = import ./mock-pinentry.nix { inherit pkgs; };
+  tests = import ./tests.nix lib;
 
-  standaloneTests = [
-    {
-      suite = "piv";
-      name = "list-identities";
-    }
-    {
-      suite = "piv";
-      name = "sign";
-    }
-    {
-      suite = "piv";
-      name = "slots";
-    }
-    {
-      suite = "openpgp";
-      name = "list-identities";
-    }
-    {
-      suite = "openpgp";
-      name = "sign";
-    }
-    {
-      suite = "gpg";
-      name = "sign";
-    }
-    {
-      suite = "gpg";
-      name = "decrypt";
-    }
-  ];
-
-  mkStandaloneConfig =
-    { suite, name }:
+  mkTestConfig =
+    { name, path }:
     let
-      rawDef = import (./. + "/${suite}/${name}.nix");
+      rawDef = import path;
       testDef = if builtins.isFunction rawDef then rawDef { inherit pkgs; } else rawDef;
-      sftcrdConfig = testDef.nodes.host.services.sftcrd.config or null;
+      hostCfg = testDef.nodes.host or { };
+      sftcrdConfig = hostCfg.services.sftcrd.config or null;
+      usesOpenssh = hostCfg.services.openssh.enable or false;
+      agentConfig = hostCfg.home-manager.users.testuser.services.keyroost-agent or null;
     in
     {
-      name = "e2e-${suite}-${name}";
+      inherit name;
       value = nix-darwin.lib.darwinSystem {
         system = "aarch64-darwin";
         modules = [
@@ -59,12 +32,52 @@ let
             nixpkgs.hostPlatform = "aarch64-darwin";
             system.stateVersion = 6;
             nix.enable = false;
+            services.openssh.enable = usesOpenssh;
             services.sftcrd = {
               enable = true;
               log-level = "trace";
               config = sftcrdConfig;
             };
           }
+        ]
+        ++ lib.optionals (agentConfig != null) [
+          home-manager.darwinModules.home-manager
+          (
+            { pkgs, ... }:
+            {
+              system.primaryUser = "runner";
+              users.users.runner.home = "/Users/runner";
+
+              environment.systemPackages = [
+                pkgs.openssh
+                pkgs.gnupg
+              ];
+
+              home-manager.useGlobalPkgs = true;
+              home-manager.useUserPackages = true;
+              home-manager.users.runner = {
+                imports = [ keyroostAgentModule ];
+                home.stateVersion = "24.11";
+                programs.bash.enable = true;
+                services.keyroost-agent =
+                  agentConfig
+                  // {
+                    package = self.packages.aarch64-darwin.keyroost-agent-debug;
+                    pinentry.package = agentConfig.pinentry.package or mockPinentry;
+                  }
+                  // lib.optionalAttrs (agentConfig.gpg.enable or false) {
+                    gpg = (agentConfig.gpg or { }) // {
+                      socket = ".gnupg/S.gpg-agent";
+                      version = pkgs.gnupg.version;
+                    };
+                  };
+                launchd.agents.keyroost-agent.config = {
+                  StandardOutPath = "/tmp/keyroost-agent.log";
+                  StandardErrorPath = "/tmp/keyroost-agent.log";
+                };
+              };
+            }
+          )
         ];
       };
     };
@@ -120,9 +133,10 @@ let
           home-manager.users.runner = {
             imports = [ keyroostAgentModule ];
             home.stateVersion = "24.11";
+            programs.bash.enable = true;
             services.keyroost-agent = {
               enable = true;
-              package = self.packages.aarch64-darwin.keyroost-agent;
+              package = self.packages.aarch64-darwin.keyroost-agent-debug;
               ssh.enable = true;
               gpg = {
                 enable = true;
@@ -145,7 +159,7 @@ let
     ];
   };
 in
-(builtins.listToAttrs (map mkStandaloneConfig standaloneTests))
+(builtins.listToAttrs (map mkTestConfig tests))
 // {
   e2e-darwin-launchd = launchdConfig;
 }

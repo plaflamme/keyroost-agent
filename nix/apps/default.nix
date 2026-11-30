@@ -8,38 +8,9 @@
   ...
 }:
 let
+  lib = pkgs.lib;
   mockPinentry = import ../checks/mock-pinentry.nix { inherit pkgs; };
-
-  standaloneTests = [
-    {
-      suite = "piv";
-      name = "list-identities";
-    }
-    {
-      suite = "piv";
-      name = "sign";
-    }
-    {
-      suite = "piv";
-      name = "slots";
-    }
-    {
-      suite = "openpgp";
-      name = "list-identities";
-    }
-    {
-      suite = "openpgp";
-      name = "sign";
-    }
-    {
-      suite = "gpg";
-      name = "sign";
-    }
-    {
-      suite = "gpg";
-      name = "decrypt";
-    }
-  ];
+  tests = import ../checks/tests.nix lib;
 
   activateAndWaitForSftcrd = appName: ''
     tail_pid=""
@@ -106,16 +77,27 @@ let
     fi
   '';
 
-  mkStandaloneApp =
-    { suite, name }:
+  mkTestApp =
+    { name, path }:
     let
-      appName = "e2e-${suite}-${name}";
-      rawDef = import (../checks + "/${suite}/${name}.nix");
+      rawDef = import path;
       testDef = if builtins.isFunction rawDef then rawDef { inherit pkgs; } else rawDef;
-      testScript = pkgs.writeText "${appName}.py" ''
+      hostCfg = testDef.nodes.host or { };
+      authorizedKeys = hostCfg.users.users.testuser.openssh.authorizedKeys.keys or [ ];
+      usesAgent = (hostCfg.home-manager.users.testuser.services.keyroost-agent or null) != null;
+      rawScript = testDef.testScript;
+      testScriptBody = if builtins.isFunction rawScript then rawScript { } else rawScript;
+      authorizedKeysFile = pkgs.writeText "${name}-authorized_keys" (
+        lib.concatStringsSep "\n" authorizedKeys + "\n"
+      );
+      testScript = pkgs.writeText "${name}.py" ''
         import os
+        import shlex
+        import socket as sockmod
         import subprocess
+        import sys
         import time
+        from pathlib import Path
 
         class Host:
             def _run(self, cmd: str, timeout: float = 60.0) -> subprocess.CompletedProcess[str]:
@@ -172,6 +154,9 @@ let
 
         host = Host()
 
+        ssh_socket = os.path.expanduser("~/keyroost-agent/ssh.socket")
+        gpg_socket = os.path.expanduser("~/.gnupg/S.gpg-agent")
+
         def keyroostctl(
             args,
             pin="123456",
@@ -192,17 +177,65 @@ let
             cmd = f"{env_str}keyroostctl {args}"
             return host.succeed(cmd)
 
-        ${testDef.testScript}
+        def run_user(cmd: str) -> str:
+            return host.succeed(f"bash -il -c {shlex.quote(cmd)}")
+
+        def wait_for_sshd(timeout: float = 30.0) -> None:
+            print("host: waiting for sshd on 127.0.0.1:22", flush=True)
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                try:
+                    with sockmod.create_connection(("127.0.0.1", 22), timeout=1.0):
+                        return
+                except OSError:
+                    time.sleep(0.2)
+            raise AssertionError("Timed out waiting for sshd on 127.0.0.1:22")
+
+        def wait_for_agent_sockets(ssh: bool = True, gpg: bool = False) -> None:
+            uid = os.getuid()
+            host.succeed(f"launchctl print gui/{uid}/org.nix-community.home.keyroost-agent >/dev/null")
+            if ssh:
+                host.wait_for_file(ssh_socket)
+            if gpg:
+                host.wait_for_file(gpg_socket)
+
+        def ssh_auth(pub_file) -> str:
+            user = os.environ.get("USER", "runner")
+            cmd = (
+                "ssh -n "
+                "-o BatchMode=yes "
+                "-o StrictHostKeyChecking=no "
+                "-o UserKnownHostsFile=/dev/null "
+                "-o IdentitiesOnly=yes "
+                f"-i {shlex.quote(str(pub_file))} "
+                f"-T {shlex.quote(user)}@localhost echo ok"
+            )
+            return run_user(cmd).strip()
+
+        def get_agent_pid() -> str:
+            return host.succeed("pgrep -x keyroost-agent").strip()
+
+        def _dump_diagnostics() -> None:
+            for p in (Path("/tmp/keyroost-agent.log"), Path("/tmp/pinentry-commands.log")):
+                if p.exists():
+                    print(f"--- {p} ---", file=sys.stderr, flush=True)
+                    print(p.read_text(errors="replace"), file=sys.stderr, flush=True)
+
+        try:
+        ${lib.concatMapStringsSep "\n" (line: "    " + line) (lib.splitString "\n" testScriptBody)}
+        except Exception:
+            _dump_diagnostics()
+            raise
       '';
     in
     {
-      name = appName;
+      inherit name;
       value = {
         type = "app";
-        meta.description = "Run macOS E2E test ${appName}";
-        program = pkgs.lib.getExe (
+        meta.description = "Run macOS E2E test ${name}";
+        program = lib.getExe (
           pkgs.writeShellApplication {
-            name = appName;
+            inherit name;
             runtimeInputs = [
               nix-darwin.packages.${system}.darwin-rebuild
               pkgs.python3
@@ -217,7 +250,24 @@ let
             ];
             text = ''
               rm -f /tmp/agent.sock /tmp/keyroost-agent.log /tmp/pinentry-responses /tmp/pinentry-commands.log
-              ${activateAndWaitForSftcrd appName}
+              ${lib.optionalString usesAgent ''
+                mkdir -p "$HOME/keyroost-agent" "$HOME/.gnupg"
+                chmod 700 "$HOME/.gnupg"
+              ''}
+              ${lib.optionalString (authorizedKeys != [ ]) ''
+                mkdir -p "$HOME/.ssh"
+                chmod 700 "$HOME/.ssh"
+                cp ${authorizedKeysFile} "$HOME/.ssh/authorized_keys"
+                chmod 600 "$HOME/.ssh/authorized_keys"
+              ''}
+              ${activateAndWaitForSftcrd name}
+              ${lib.optionalString usesAgent ''
+                uid=$(id -u)
+                plist="$HOME/Library/LaunchAgents/org.nix-community.home.keyroost-agent.plist"
+                if ! launchctl print "gui/$uid/org.nix-community.home.keyroost-agent" >/dev/null 2>&1; then
+                  launchctl bootstrap "gui/$uid" "$plist"
+                fi
+              ''}
               python3 -u ${testScript}
             '';
           }
@@ -228,7 +278,7 @@ let
   launchdApp = {
     type = "app";
     meta.description = "Run macOS launchd socket activation E2E test";
-    program = pkgs.lib.getExe (
+    program = lib.getExe (
       pkgs.writeShellApplication {
         name = "e2e-darwin-launchd";
         runtimeInputs = [
@@ -257,8 +307,8 @@ let
     );
   };
 in
-pkgs.lib.optionalAttrs (system == "aarch64-darwin") (
-  (builtins.listToAttrs (map mkStandaloneApp standaloneTests))
+lib.optionalAttrs (system == "aarch64-darwin") (
+  (builtins.listToAttrs (map mkTestApp tests))
   // {
     e2e-darwin-launchd = launchdApp;
   }
