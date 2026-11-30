@@ -151,6 +151,7 @@
               keyroost-agent = config.packages.keyroost-agent-debug;
               ctx = inputs // {
                 inherit
+                  self
                   sftcrd
                   home-manager
                   keyroostctl

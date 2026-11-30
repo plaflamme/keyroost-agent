@@ -1,4 +1,5 @@
 {
+  self,
   pkgs,
   sftcrd,
   home-manager,
@@ -133,3 +134,15 @@ in
 pkgs.lib.optionalAttrs (system == "x86_64-linux") (
   builtins.listToAttrs (map mkCheck tests)
 )
+// pkgs.lib.optionalAttrs (system == "aarch64-darwin") {
+  darwin-module = pkgs.linkFarm "darwin-e2e-systems" (
+    (pkgs.lib.mapAttrsToList (name: cfg: {
+      name = "system-${name}";
+      path = cfg.system;
+    }) self.darwinConfigurations)
+    ++ (pkgs.lib.mapAttrsToList (name: app: {
+      name = "app-${name}";
+      path = app.program;
+    }) (self.apps.aarch64-darwin or { }))
+  );
+}
