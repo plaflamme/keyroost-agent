@@ -90,12 +90,6 @@
                 services.sftcrd = {
                   enable = true;
                   log-level = "trace";
-                  usbDevices = [
-                    {
-                      vendorId = "0x05AC";
-                      productId = "0x8242";
-                    }
-                  ];
                   config = {
                     serial = 12345;
                     piv.slots."9a".key = "p256";

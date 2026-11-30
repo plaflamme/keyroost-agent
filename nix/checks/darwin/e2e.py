@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Live host-level E2E test for nix-darwin sftcrd + launchd-activated keyroost-agent."""
 
-import json
 import os
-import plistlib
 import stat
 import subprocess
 import sys
@@ -13,6 +11,7 @@ from pathlib import Path
 
 SFTCRD_PLIST = Path("/Library/LaunchDaemons/org.nixos.sftcrd.plist")
 SFTCRD_SOCKET = Path("/var/run/sftcrd/sftcrd.sock")
+READER_CONF = Path("/etc/reader.conf")
 INFO_PLIST = Path(
     "/usr/local/libexec/SmartCardServices/drivers/ifd-sftcrd.bundle/Contents/Info.plist"
 )
@@ -94,72 +93,13 @@ def get_agent_pids() -> list[int]:
     return [int(line) for line in res.stdout.strip().splitlines() if line.strip()]
 
 
-def collect_usb_ids(items: list[dict], out: list[tuple[str, str, str]]) -> None:
-    for item in items:
-        vid = item.get("vendor_id")
-        pid = item.get("product_id")
-        name = item.get("_name", "sftcrd")
-        if isinstance(vid, str) and isinstance(pid, str):
-            vid_hex = vid.split()[0]
-            pid_hex = pid.split()[0]
-            if vid_hex.startswith("0x") and pid_hex.startswith("0x"):
-                out.append((vid_hex.lower(), pid_hex.lower(), name))
-        nested = item.get("_items")
-        if isinstance(nested, list):
-            collect_usb_ids(nested, out)
-
-
-def ensure_ifd_usb_match() -> None:
-    res = run(["system_profiler", "SPUSBDataType", "-json"], check=False)
-    if res.returncode != 0:
-        print(f"WARN: system_profiler failed: {res.stderr}")
-        return
-    try:
-        data = json.loads(res.stdout)
-    except json.JSONDecodeError as exc:
-        print(f"WARN: failed to parse SPUSBDataType JSON: {exc}")
-        return
-
-    attached: list[tuple[str, str, str]] = []
-    collect_usb_ids(data.get("SPUSBDataType", []), attached)
-    print(f"Attached USB devices: {attached}")
-    if not attached:
-        return
-
-    with INFO_PLIST.open("rb") as f:
-        plist = plistlib.load(f)
-
-    configured = {
-        (v.lower(), p.lower())
-        for v, p in zip(plist.get("ifdVendorID", []), plist.get("ifdProductID", []))
-    }
-    if any((v, p) in configured for v, p, _ in attached):
-        print("OK: IFD Info.plist already matches an attached USB device")
-        return
-
-    vid, pid, name = attached[0]
-    print(f"Patching IFD Info.plist to match attached USB device {vid}:{pid} ({name})")
-    plist.setdefault("ifdVendorID", []).append(vid)
-    plist.setdefault("ifdProductID", []).append(pid)
-    plist.setdefault("ifdFriendlyName", []).append("sftcrd")
-    new_bytes = plistlib.dumps(plist)
-    subprocess.run(
-        ["sudo", "tee", str(INFO_PLIST)],
-        input=new_bytes,
-        stdout=subprocess.DEVNULL,
-        check=True,
-    )
-    run(["sudo", "killall", "-SIGKILL", "-m", ".com.apple.ifdreader"], check=False)
-    time.sleep(1.0)
-
-
 def check_sftcrd() -> None:
     assert SFTCRD_PLIST.exists(), f"Missing launchd plist: {SFTCRD_PLIST}"
+    assert READER_CONF.exists(), f"Missing reader.conf: {READER_CONF}"
     run(["sudo", "launchctl", "list", "org.nixos.sftcrd"])
     wait_for_socket(SFTCRD_SOCKET)
     assert INFO_PLIST.exists(), f"Missing Info.plist: {INFO_PLIST}"
     run(["plutil", "-lint", str(INFO_PLIST)])
-    ensure_ifd_usb_match()
 
 
 def check_pre_activation_state() -> None:
