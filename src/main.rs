@@ -431,8 +431,7 @@ fn launchd_listeners() -> Result<Option<ProtocolListeners>, Box<dyn std::error::
     for &proto in Protocol::ALL {
         let fds = match raunch::activate_socket(proto.name()) {
             Ok(fds) => fds,
-            Err(raunch::Error::NotManaged) => return Ok(None),
-            Err(raunch::Error::NotInPlist) => continue,
+            Err(raunch::Error::NotManaged | raunch::Error::NotInPlist) => continue,
             Err(err) => {
                 return Err(format!(
                     "Failed to activate launchd socket '{}': {err}",
