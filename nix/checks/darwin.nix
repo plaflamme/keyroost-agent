@@ -55,6 +55,7 @@ let
 
               home-manager.useGlobalPkgs = true;
               home-manager.useUserPackages = true;
+              home-manager.backupFileExtension = "backup";
               home-manager.users.runner = {
                 imports = [ keyroostAgentModule ];
                 home.stateVersion = "24.11";
