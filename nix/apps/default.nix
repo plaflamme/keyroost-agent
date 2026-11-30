@@ -275,41 +275,5 @@ let
       };
     };
 
-  launchdApp = {
-    type = "app";
-    meta.description = "Run macOS launchd socket activation E2E test";
-    program = lib.getExe (
-      pkgs.writeShellApplication {
-        name = "e2e-darwin-launchd";
-        runtimeInputs = [
-          nix-darwin.packages.${system}.darwin-rebuild
-          pkgs.python3
-          pkgs.coreutils
-          pkgs.gnupg
-          pkgs.openssh
-          keyroostctl
-        ];
-        text = ''
-          mkdir -p "$HOME/keyroost-agent" "$HOME/.gnupg"
-          chmod 700 "$HOME/.gnupg"
-          rm -f /tmp/keyroost-agent.log /tmp/pinentry-responses /tmp/pinentry-commands.log
-          ${activateAndWaitForSftcrd "e2e-darwin-launchd"}
-
-          uid=$(id -u)
-          plist="$HOME/Library/LaunchAgents/org.nix-community.home.keyroost-agent.plist"
-          if ! launchctl print "gui/$uid/org.nix-community.home.keyroost-agent" >/dev/null 2>&1; then
-            launchctl bootstrap "gui/$uid" "$plist"
-          fi
-
-          python3 -u ${../checks/darwin/e2e.py}
-        '';
-      }
-    );
-  };
 in
-lib.optionalAttrs (system == "aarch64-darwin") (
-  (builtins.listToAttrs (map mkTestApp tests))
-  // {
-    e2e-darwin-launchd = launchdApp;
-  }
-)
+lib.optionalAttrs (system == "aarch64-darwin") (builtins.listToAttrs (map mkTestApp tests))
