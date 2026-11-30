@@ -17,7 +17,11 @@
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.rust-overlay.follows = "rust-overlay";
     };
-    keyroost.url = "github:framefilter/keyroost/v0.16.0";
+    keyroost = {
+      url = "github:framefilter/keyroost/v0.16.0";
+      inputs.flake-parts.follows = "flake-parts";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     sftcrd.url = "github:plaflamme/sftcrd";
     home-manager = {
       url = "github:nix-community/home-manager";
@@ -46,7 +50,8 @@
         {
           imports = [ ./nix/modules/keyroost-agent.nix ];
           services.keyroost-agent.package =
-            lib.mkDefault inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.keyroost-agent;
+            lib.mkDefault
+              inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.keyroost-agent;
         };
     in
     flake-parts.lib.mkFlake { inherit inputs; } {
@@ -160,9 +165,7 @@
                   ;
               };
             in
-            { }
-            // (import ./nix/checks/e2e.nix ctx)
-            // (removeAttrs config.packages [ "default" ]);
+            { } // (import ./nix/checks/e2e.nix ctx) // (removeAttrs config.packages [ "default" ]);
 
           apps = import ./nix/apps (
             inputs
