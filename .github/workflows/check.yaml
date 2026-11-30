@@ -31,12 +31,68 @@ jobs:
           name: keyroost-agent
           extraPullNames: sftcrd
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
-      - run: nix build
-      - run: nix flake check -L
+      - run: |
+          set -Eeu
+          checks=$(nix flake show --json | jq -r '.checks["${{ matrix.system }}"] | keys | map(select(startswith("e2e-") | not) | ".#checks.${{ matrix.system }}." + .) | join(" ")')
+          if [ -n "$checks" ]; then
+            nix build -L $checks
+          fi
 
-  macos-e2e:
-    needs: [build]
-    runs-on: macos-latest
+  e2e-matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v31
+        with:
+          nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: compute e2e checks to use as a matrix
+        id: set-matrix
+        run: |
+          set -Eeu
+          matrix="$(nix flake show --all-systems --json | jq -cr '
+            {
+              "x86_64-linux": "ubuntu-26.04",
+              "aarch64-linux": "ubuntu-26.04-arm",
+              "aarch64-darwin": "macos-latest"
+            } as $runners |
+            (
+              (.checks | to_entries | map(
+                .key as $sys |
+                $runners[$sys] as $runner |
+                .value | keys | map(select(startswith("e2e-")) | {
+                  system: $sys,
+                  check: .,
+                  cmd: ("nix build -L .#checks." + $sys + "." + .),
+                  "runs-on": $runner
+                })
+              )) +
+              (.apps // {} | to_entries | map(
+                .key as $sys |
+                $runners[$sys] as $runner |
+                .value | keys | map(select(startswith("e2e-")) | {
+                  system: $sys,
+                  check: .,
+                  cmd: ("nix run -L .#" + .),
+                  "runs-on": $runner
+                })
+              ))
+            ) | flatten
+          ')"
+          echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
+
+  e2e:
+    needs:
+      - build
+      - e2e-matrix
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.e2e-matrix.outputs.matrix) }}
+    runs-on: ${{ matrix.runs-on }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -50,29 +106,15 @@ jobs:
           name: keyroost-agent
           extraPullNames: sftcrd
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
-      - name: Build and activate nix-darwin configuration
-        run: |
-          set -Eeuo pipefail
-          system=$(nix build --no-link --print-out-paths .#checks.aarch64-darwin.darwin-ci)
-          mkdir -p "$HOME/keyroost-agent" "$HOME/.gnupg"
-          chmod 700 "$HOME/.gnupg"
-          # Back up pre-existing /etc files managed by nix-darwin (e.g. modified by install-nix-action)
-          # so nix-darwin's activation checks do not abort on the ephemeral runner.
-          while IFS= read -r -d "" f; do
-            rel="${f#"$system/etc/"}"
-            if [ -e "/etc/$rel" ] && [ "$(readlink "/etc/$rel" || true)" != "/etc/static/$rel" ]; then
-              sudo mv "/etc/$rel" "/etc/$rel.before-nix-darwin"
-            fi
-          done < <(find -H "$system/etc" -type l -print0)
-          if [ -f /etc/profile ] && grep -q 'etc/profile.d/nix-daemon.sh' /etc/profile; then
-            sudo mv /etc/profile /etc/profile.before-nix-darwin
-          fi
-          sudo "$system/activate"
-          uid=$(id -u)
-          plist="$HOME/Library/LaunchAgents/org.nix-community.home.keyroost-agent.plist"
-          if ! launchctl print "gui/$uid/org.nix-community.home.keyroost-agent" >/dev/null 2>&1; then
-            launchctl bootstrap "gui/$uid" "$plist"
-          fi
-          echo "/run/current-system/sw/bin" >> "$GITHUB_PATH"
-      - name: Run macOS E2E test
-        run: python3 -u nix/checks/darwin/e2e.py
+      - run: ${{ matrix.cmd }}
+
+  # aggregate the result of all matrix jobs to allow branch protection to point at a specific job
+  checks-status:
+    if: always()
+    runs-on: ubuntu-latest
+    needs:
+      - build
+      - e2e-matrix
+      - e2e
+    steps:
+      - run: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}

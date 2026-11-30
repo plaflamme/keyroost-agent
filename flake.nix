@@ -32,6 +32,7 @@
   outputs =
     inputs@{
       self,
+      nixpkgs,
       flake-parts,
       keyroost,
       sftcrd,
@@ -67,79 +68,15 @@
           default = keyroostAgentModule;
         };
 
-        darwinConfigurations.ci = nix-darwin.lib.darwinSystem {
-          system = "aarch64-darwin";
-          modules = [
-            home-manager.darwinModules.home-manager
-            sftcrd.darwinModules.sftcrd
-            (
-              { pkgs, ... }:
-              {
-                nixpkgs.hostPlatform = "aarch64-darwin";
-                system.stateVersion = 6;
-                system.primaryUser = "runner";
-                nix.enable = false;
-
-                users.users.runner.home = "/Users/runner";
-
-                environment.systemPackages = [
-                  pkgs.openssh
-                  pkgs.gnupg
-                ];
-
-                services.sftcrd = {
-                  enable = true;
-                  log-level = "trace";
-                  config = {
-                    serial = 12345;
-                    piv.slots."9a".key = "p256";
-                    pgp.slots = {
-                      sign.key = ''
-                        -----BEGIN PRIVATE KEY-----
-                        MC4CAQAwBQYDK2VwBCIEIPKfAnomN2aIqLDYpfKVtY44p0gk3dIeL+8i2z5Lxdkn
-                        -----END PRIVATE KEY-----
-                      '';
-                      decrypt.key = ''
-                        -----BEGIN PRIVATE KEY-----
-                        MC4CAQAwBQYDK2VuBCIEIMCMq/pbF7AsGLIKD1QloZBXh9VWQw5cYxaYt9WzQqVr
-                        -----END PRIVATE KEY-----
-                      '';
-                      auth.key = ''
-                        -----BEGIN PRIVATE KEY-----
-                        MC4CAQAwBQYDK2VwBCIEIDug8A3YmeARd48UCJZ/SeoZEw5hyuygyXbcF5scdEsw
-                        -----END PRIVATE KEY-----
-                      '';
-                    };
-                  };
-                };
-
-                home-manager.useGlobalPkgs = true;
-                home-manager.useUserPackages = true;
-                home-manager.users.runner = {
-                  imports = [ self.homeModules.keyroost-agent ];
-                  home.stateVersion = "24.11";
-                  services.keyroost-agent = {
-                    enable = true;
-                    ssh.enable = true;
-                    gpg = {
-                      enable = true;
-                      socket = ".gnupg/S.gpg-agent";
-                      version = pkgs.gnupg.version;
-                    };
-                    applets = "openpgp";
-                    connection = "persistent";
-                    idleTimeout = "5s";
-                    logLevel = "debug";
-                    pinentry.package = import ./nix/checks/mock-pinentry.nix { inherit pkgs; };
-                  };
-                  launchd.agents.keyroost-agent.config = {
-                    StandardOutPath = "/tmp/keyroost-agent.log";
-                    StandardErrorPath = "/tmp/keyroost-agent.log";
-                  };
-                };
-              }
-            )
-          ];
+        darwinConfigurations = import ./nix/checks/darwin.nix {
+          inherit
+            self
+            sftcrd
+            home-manager
+            nix-darwin
+            keyroostAgentModule
+            ;
+          pkgs = nixpkgs.legacyPackages.aarch64-darwin;
         };
       };
 
@@ -224,10 +161,19 @@
             in
             { }
             // (import ./nix/checks/e2e.nix ctx)
-            // (removeAttrs config.packages [ "default" ])
-            // pkgs.lib.optionalAttrs (system == "aarch64-darwin") {
-              darwin-ci = self.darwinConfigurations.ci.system;
-            };
+            // (removeAttrs config.packages [ "default" ]);
+
+          apps = import ./nix/apps (
+            inputs
+            // {
+              inherit
+                self
+                nix-darwin
+                keyroostctl
+                ;
+              keyroost-agent = config.packages.keyroost-agent-debug;
+            }
+          );
 
           devShells.default = config.devShells.rust;
         };
