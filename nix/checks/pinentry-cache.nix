@@ -57,80 +57,57 @@ in
     };
   };
 
-  testScript =
-    { ... }:
-    let
-      bash = command: "XDG_RUNTIME_DIR=/run/user/1000 bash -il -c ${pkgs.lib.escapeShellArg command}";
-      su = command: "su - testuser -c ${pkgs.lib.escapeShellArg (bash command)}";
-      toPythonString = string: builtins.toJSON string;
-      sshCmd =
-        pubFile:
-        toPythonString (su ''
-          ssh -n \
-          -o BatchMode=yes \
-          -o StrictHostKeyChecking=no \
-          -o UserKnownHostsFile=/dev/null \
-          -o IdentitiesOnly=yes \
-          -i ${pubFile} \
-          -T testuser@localhost echo ok
-        '');
-    in
-    ''
-      host.wait_for_unit("sshd.service")
-      host.wait_for_unit("keyroost-agent-ssh.socket", "testuser")
+  testScript = ''
+    wait_for_sshd()
+    wait_for_agent_sockets(ssh=True)
 
-      socket = "/run/user/1000/keyroost-agent/ssh.socket"
-      host.wait_for_file(socket)
-      assert (
-          host.succeed(${toPythonString (su "printf %s $SSH_AUTH_SOCK")})
-          == socket
-      )
+    assert run_user("printf %s $SSH_AUTH_SOCK") == ssh_socket
 
-      log_offset = 0
+    log_offset = 0
 
-      def read_new_log():
-          global log_offset
-          full_log = host.succeed("cat /tmp/pinentry-commands.log")
-          delta = full_log[log_offset:]
-          log_offset = len(full_log)
-          return delta
+    def read_new_log():
+        global log_offset
+        full_log = host.succeed("cat /tmp/pinentry-commands.log")
+        delta = full_log[log_offset:]
+        log_offset = len(full_log)
+        return delta
 
-      # 1. PIV SSH auth enables external password cache with PIV keyinfo
-      host.succeed(${toPythonString (su "printf '123456\n' > /tmp/pinentry-responses")})
-      assert host.succeed(${sshCmd pivPubFile}).strip() == "ok"
+    # 1. PIV SSH auth enables external password cache with PIV keyinfo
+    run_user("printf '123456\n' > /tmp/pinentry-responses")
+    assert ssh_auth("${pivPubFile}") == "ok"
 
-      piv_log = read_new_log()
-      assert "SETDESC Please unlock PIV card 87654321" in piv_log, f"Missing PIV SETDESC:\n{piv_log}"
-      assert "OPTION allow-external-password-cache" in piv_log, f"Missing allow-external-password-cache:\n{piv_log}"
-      assert "SETKEYINFO keyroost-agent-piv-87654321" in piv_log, f"Missing PIV SETKEYINFO:\n{piv_log}"
-      assert piv_log.count("GETPIN") == 1, f"Expected 1 GETPIN for PIV auth:\n{piv_log}"
+    piv_log = read_new_log()
+    assert "SETDESC Please unlock PIV card 87654321" in piv_log, f"Missing PIV SETDESC:\n{piv_log}"
+    assert "OPTION allow-external-password-cache" in piv_log, f"Missing allow-external-password-cache:\n{piv_log}"
+    assert "SETKEYINFO keyroost-agent-piv-87654321" in piv_log, f"Missing PIV SETKEYINFO:\n{piv_log}"
+    assert piv_log.count("GETPIN") == 1, f"Expected 1 GETPIN for PIV auth:\n{piv_log}"
 
-      # 2. OpenPGP SSH auth enables external password cache with OpenPGP keyinfo
-      host.succeed(${toPythonString (su "printf '123456\n' > /tmp/pinentry-responses")})
-      assert host.succeed(${sshCmd pgpAuthPubFile}).strip() == "ok"
+    # 2. OpenPGP SSH auth enables external password cache with OpenPGP keyinfo
+    run_user("printf '123456\n' > /tmp/pinentry-responses")
+    assert ssh_auth("${pgpAuthPubFile}") == "ok"
 
-      pgp_log = read_new_log()
-      assert "SETDESC Please unlock OpenPGP card 87654321" in pgp_log, f"Missing OpenPGP SETDESC:\n{pgp_log}"
-      assert "OPTION allow-external-password-cache" in pgp_log, f"Missing allow-external-password-cache:\n{pgp_log}"
-      assert "SETKEYINFO keyroost-agent-openpgp-87654321" in pgp_log, f"Missing OpenPGP SETKEYINFO:\n{pgp_log}"
-      assert pgp_log.count("GETPIN") == 1, f"Expected 1 GETPIN for OpenPGP auth:\n{pgp_log}"
+    pgp_log = read_new_log()
+    assert "SETDESC Please unlock OpenPGP card 87654321" in pgp_log, f"Missing OpenPGP SETDESC:\n{pgp_log}"
+    assert "OPTION allow-external-password-cache" in pgp_log, f"Missing allow-external-password-cache:\n{pgp_log}"
+    assert "SETKEYINFO keyroost-agent-openpgp-87654321" in pgp_log, f"Missing OpenPGP SETKEYINFO:\n{pgp_log}"
+    assert pgp_log.count("GETPIN") == 1, f"Expected 1 GETPIN for OpenPGP auth:\n{pgp_log}"
 
-      # 3. Wrong PIN from external-cache-enabled prompt retries once with SETERROR
-      #    and WITHOUT allow-external-password-cache or SETKEYINFO
-      host.succeed(${toPythonString (su "printf '000000\n123456\n' > /tmp/pinentry-responses")})
-      assert host.succeed(${sshCmd pivPubFile}).strip() == "ok"
+    # 3. Wrong PIN from external-cache-enabled prompt retries once with SETERROR
+    #    and WITHOUT allow-external-password-cache or SETKEYINFO
+    run_user("printf '000000\n123456\n' > /tmp/pinentry-responses")
+    assert ssh_auth("${pivPubFile}") == "ok"
 
-      retry_log = read_new_log()
-      sessions = [s.strip() for s in retry_log.split("BYE") if s.strip()]
-      assert len(sessions) == 2, f"Expected 2 pinentry sessions (initial + retry), got {len(sessions)}:\n{retry_log}"
+    retry_log = read_new_log()
+    sessions = [s.strip() for s in retry_log.split("BYE") if s.strip()]
+    assert len(sessions) == 2, f"Expected 2 pinentry sessions (initial + retry), got {len(sessions)}:\n{retry_log}"
 
-      initial_session, retry_session = sessions
-      assert "OPTION allow-external-password-cache" in initial_session, f"Initial session missing external cache option:\n{initial_session}"
-      assert "SETKEYINFO keyroost-agent-piv-87654321" in initial_session, f"Initial session missing SETKEYINFO:\n{initial_session}"
-      assert "SETERROR Incorrect PIN" not in initial_session, f"Initial session should not have SETERROR:\n{initial_session}"
+    initial_session, retry_session = sessions
+    assert "OPTION allow-external-password-cache" in initial_session, f"Initial session missing external cache option:\n{initial_session}"
+    assert "SETKEYINFO keyroost-agent-piv-87654321" in initial_session, f"Initial session missing SETKEYINFO:\n{initial_session}"
+    assert "SETERROR Incorrect PIN" not in initial_session, f"Initial session should not have SETERROR:\n{initial_session}"
 
-      assert "SETERROR Incorrect PIN" in retry_session, f"Retry session missing SETERROR:\n{retry_session}"
-      assert "OPTION allow-external-password-cache" not in retry_session, f"Retry session must omit external cache option:\n{retry_session}"
-      assert "SETKEYINFO" not in retry_session, f"Retry session must omit SETKEYINFO:\n{retry_session}"
-    '';
+    assert "SETERROR Incorrect PIN" in retry_session, f"Retry session missing SETERROR:\n{retry_session}"
+    assert "OPTION allow-external-password-cache" not in retry_session, f"Retry session must omit external cache option:\n{retry_session}"
+    assert "SETKEYINFO" not in retry_session, f"Retry session must omit SETKEYINFO:\n{retry_session}"
+  '';
 }

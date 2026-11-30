@@ -64,94 +64,61 @@ in
     };
   };
 
-  testScript =
-    { ... }:
-    let
-      bash = command: "XDG_RUNTIME_DIR=/run/user/1000 bash -il -c ${pkgs.lib.escapeShellArg command}";
-      su = command: "su - testuser -c ${pkgs.lib.escapeShellArg (bash command)}";
-      toPythonString = string: builtins.toJSON string;
-    in
-    ''
-      host.wait_for_unit("user@1000.service")
-      host.wait_for_unit("home-manager-testuser.service")
-      host.wait_for_unit("keyroost-agent-ssh.socket", "testuser")
-      host.wait_for_unit("keyroost-agent-gpg.socket", "testuser")
+  testScript = ''
+    wait_for_agent_sockets(ssh=True, gpg=True)
 
-      ssh_socket = "/run/user/1000/keyroost-agent/ssh.socket"
-      gpg_socket = "/run/user/1000/gnupg/S.gpg-agent"
-      host.wait_for_file(ssh_socket)
-      host.wait_for_file(gpg_socket)
+    assert run_user("printf %s $SSH_AUTH_SOCK") == ssh_socket
+    assert run_user("gpgconf --list-dirs agent-socket").strip() == gpg_socket
 
-      assert host.succeed(${toPythonString (su "printf %s $SSH_AUTH_SOCK")}) == ssh_socket
-      assert host.succeed(${toPythonString (su "gpgconf --list-dirs agent-socket")}).strip() == gpg_socket
+    # Import only the public OpenPGP key into the user's default GNUPGHOME
+    # Pre-create ~/.gnupg so GnuPG 2.4 uses pubring.kbx instead of enabling keyboxd.
+    run_user('mkdir -p "$HOME/.gnupg" && chmod 700 "$HOME/.gnupg"')
+    run_user("gpg --batch --no-autostart --import ${pubKeyFile}")
+    run_user('test ! -d "$HOME/.gnupg/private-keys-v1.d" || [ -z "$(ls -A "$HOME/.gnupg/private-keys-v1.d")" ]')
 
-      # Import only the public OpenPGP key into testuser's default GNUPGHOME
-      # Pre-create ~/.gnupg so GnuPG 2.4 uses pubring.kbx instead of enabling keyboxd.
-      host.succeed(${toPythonString (su ''mkdir -p "$HOME/.gnupg" && chmod 700 "$HOME/.gnupg"'')})
-      host.succeed(${toPythonString (su "gpg --batch --no-autostart --import ${pubKeyFile}")})
-      host.succeed(
-          ${toPythonString (su ''test ! -d "$HOME/.gnupg/private-keys-v1.d" || [ -z "$(ls -A "$HOME/.gnupg/private-keys-v1.d")" ]'')}
-      )
+    # 1. SSH: ssh-add -L triggers socket activation and lists Auth + Sign identities
+    identities = run_user("ssh-add -L").strip()
+    expected_identities = "\n".join([
+        "${authPubKey} OpenPGP 87654321:Auth",
+        "${signPubKey} OpenPGP 87654321:Sign",
+    ])
+    assert identities == expected_identities, (
+        f"Expected:\n{expected_identities!r}\nGot:\n{identities!r}"
+    )
 
-      # 1. SSH: ssh-add -L triggers socket activation and lists Auth + Sign identities
-      identities = host.succeed(${toPythonString (su "ssh-add -L")}).strip()
-      expected_identities = "\n".join([
-          "${authPubKey} OpenPGP 87654321:Auth",
-          "${signPubKey} OpenPGP 87654321:Sign",
-      ])
-      assert identities == expected_identities, (
-          f"Expected:\n{expected_identities!r}\nGot:\n{identities!r}"
-      )
+    agent_pid = get_agent_pid()
+    assert agent_pid.isdigit() and int(agent_pid) > 0, f"Invalid MainPID: {agent_pid!r}"
 
-      agent_pid = host.succeed(
-          ${toPythonString (su "systemctl --user show -p MainPID --value keyroost-agent.service")}
-      ).strip()
-      assert agent_pid.isdigit() and int(agent_pid) > 0, f"Invalid MainPID: {agent_pid!r}"
+    # 2. SSH: ssh-keygen -Y sign and verify (verifies PW1_OTHER on the persistent session)
+    run_user("printf 'hello dual protocol\n' > /tmp/payload")
+    run_user("printf '123456\n' > /tmp/pinentry-responses")
+    run_user("ssh-keygen -Y sign -f ${authPubFile} -n file /tmp/payload")
+    run_user("ssh-keygen -Y verify -f ${authAllowedSigners} -I auth@example -n file -s /tmp/payload.sig < /tmp/payload")
 
-      # 2. SSH: ssh-keygen -Y sign and verify (verifies PW1_OTHER on the persistent session)
-      host.succeed(${toPythonString (su "printf 'hello dual protocol\n' > /tmp/payload")})
-      host.succeed(${toPythonString (su "printf '123456\n' > /tmp/pinentry-responses")})
-      host.succeed(
-          ${toPythonString (su "ssh-keygen -Y sign -f ${authPubFile} -n file /tmp/payload")}
-      )
-      host.succeed(
-          ${toPythonString (su "ssh-keygen -Y verify -f ${authAllowedSigners} -I auth@example -n file -s /tmp/payload.sig < /tmp/payload")}
-      )
+    # 3. GPG: detach-sign and verify (verifies PW1_SIGN)
+    run_user("printf '123456\n' > /tmp/pinentry-responses")
+    run_user("gpg --batch --no-autostart --detach-sign -u ${fingerprint} -o /tmp/payload.asc /tmp/payload")
+    run_user("gpg --batch --no-autostart --verify /tmp/payload.asc /tmp/payload")
 
-      # 3. GPG: detach-sign and verify (verifies PW1_SIGN)
-      host.succeed(${toPythonString (su "printf '123456\n' > /tmp/pinentry-responses")})
-      host.succeed(
-          ${toPythonString (su "gpg --batch --no-autostart --detach-sign -u ${fingerprint} -o /tmp/payload.asc /tmp/payload")}
-      )
-      host.succeed(
-          ${toPythonString (su "gpg --batch --no-autostart --verify /tmp/payload.asc /tmp/payload")}
-      )
+    # 4. GPG: encrypt and decrypt (reuses verified PW1_OTHER on the same persistent session)
+    run_user("gpg --batch --no-autostart --encrypt --trust-model always -r test@example.com -o /tmp/payload.gpg /tmp/payload")
+    run_user(": > /tmp/pinentry-responses")
+    run_user("gpg --batch --no-autostart --decrypt -o /tmp/decrypted /tmp/payload.gpg")
+    run_user("cmp /tmp/payload /tmp/decrypted")
 
-      # 4. GPG: encrypt and decrypt (reuses verified PW1_OTHER on the same persistent session)
-      host.succeed(
-          ${toPythonString (su "gpg --batch --no-autostart --encrypt --trust-model always -r test@example.com -o /tmp/payload.gpg /tmp/payload")}
-      )
-      host.succeed(${toPythonString (su ": > /tmp/pinentry-responses")})
-      host.succeed(
-          ${toPythonString (su "gpg --batch --no-autostart --decrypt -o /tmp/decrypted /tmp/payload.gpg")}
-      )
-      host.succeed(${toPythonString (su "cmp /tmp/payload /tmp/decrypted")})
+    # Confirm a single socket-activated keyroost-agent process handled all SSH + GPG operations
+    final_pid = get_agent_pid()
+    assert final_pid == agent_pid, f"keyroost-agent PID changed from {agent_pid} to {final_pid}"
 
-      # Confirm a single socket-activated keyroost-agent process handled all SSH + GPG operations
-      final_pid = host.succeed(
-          ${toPythonString (su "systemctl --user show -p MainPID --value keyroost-agent.service")}
-      ).strip()
-      assert final_pid == agent_pid, f"keyroost-agent PID changed from {agent_pid} to {final_pid}"
-
-      # Verify pinentry was called twice: once for PW1_OTHER (SSH Auth, reused by GPG Decrypt)
-      # and once for PW1_SIGN (GPG Sign)
-      pinentry_log = host.succeed("cat /tmp/pinentry-commands.log")
-      assert "SETDESC Please unlock OpenPGP card 87654321" in pinentry_log, (
-          f"Missing SSH SETDESC in pinentry log:\n{pinentry_log}"
-      )
-      assert "Test User <test@example.com>" in pinentry_log, (
-          f"Missing GPG SETDESC in pinentry log:\n{pinentry_log}"
-      )
-      assert pinentry_log.count("GETPIN") == 2, f"Expected 2 GETPIN calls, got:\n{pinentry_log}"
-    '';
+    # Verify pinentry was called twice: once for PW1_OTHER (SSH Auth, reused by GPG Decrypt)
+    # and once for PW1_SIGN (GPG Sign)
+    pinentry_log = host.succeed("cat /tmp/pinentry-commands.log")
+    assert "SETDESC Please unlock OpenPGP card 87654321" in pinentry_log, (
+        f"Missing SSH SETDESC in pinentry log:\n{pinentry_log}"
+    )
+    assert "Test User <test@example.com>" in pinentry_log, (
+        f"Missing GPG SETDESC in pinentry log:\n{pinentry_log}"
+    )
+    assert pinentry_log.count("GETPIN") == 2, f"Expected 2 GETPIN calls, got:\n{pinentry_log}"
+  '';
 }

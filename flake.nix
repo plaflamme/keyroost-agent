@@ -17,7 +17,11 @@
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.rust-overlay.follows = "rust-overlay";
     };
-    keyroost.url = "github:framefilter/keyroost/v0.16.0";
+    keyroost = {
+      url = "github:framefilter/keyroost/v0.16.0";
+      inputs.flake-parts.follows = "flake-parts";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     sftcrd.url = "github:plaflamme/sftcrd";
     home-manager = {
       url = "github:nix-community/home-manager";
@@ -32,6 +36,7 @@
   outputs =
     inputs@{
       self,
+      nixpkgs,
       flake-parts,
       keyroost,
       sftcrd,
@@ -45,7 +50,8 @@
         {
           imports = [ ./nix/modules/keyroost-agent.nix ];
           services.keyroost-agent.package =
-            lib.mkDefault inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.keyroost-agent;
+            lib.mkDefault
+              inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.keyroost-agent;
         };
     in
     flake-parts.lib.mkFlake { inherit inputs; } {
@@ -67,81 +73,15 @@
           default = keyroostAgentModule;
         };
 
-        darwinConfigurations.ci = nix-darwin.lib.darwinSystem {
-          system = "aarch64-darwin";
-          modules = [
-            home-manager.darwinModules.home-manager
-            sftcrd.darwinModules.sftcrd
-            (
-              { pkgs, ... }:
-              {
-                nixpkgs.hostPlatform = "aarch64-darwin";
-                system.stateVersion = 6;
-                system.primaryUser = "runner";
-                nix.enable = false;
-
-                users.users.runner.home = "/Users/runner";
-
-                environment.systemPackages = [
-                  pkgs.openssh
-                  pkgs.gnupg
-                ];
-
-                services.sftcrd = {
-                  enable = true;
-                  log-level = "trace";
-                  usbDevices = [
-                    {
-                      vendorId = "0x05AC";
-                      productId = "0x8242";
-                    }
-                  ];
-                  config = {
-                    serial = 12345;
-                    piv.slots."9a".key = "p256";
-                    pgp.slots = {
-                      sign.key = ''
-                        -----BEGIN PRIVATE KEY-----
-                        MC4CAQAwBQYDK2VwBCIEIPKfAnomN2aIqLDYpfKVtY44p0gk3dIeL+8i2z5Lxdkn
-                        -----END PRIVATE KEY-----
-                      '';
-                      decrypt.key = ''
-                        -----BEGIN PRIVATE KEY-----
-                        MC4CAQAwBQYDK2VuBCIEIMCMq/pbF7AsGLIKD1QloZBXh9VWQw5cYxaYt9WzQqVr
-                        -----END PRIVATE KEY-----
-                      '';
-                      auth.key = ''
-                        -----BEGIN PRIVATE KEY-----
-                        MC4CAQAwBQYDK2VwBCIEIDug8A3YmeARd48UCJZ/SeoZEw5hyuygyXbcF5scdEsw
-                        -----END PRIVATE KEY-----
-                      '';
-                    };
-                  };
-                };
-
-                home-manager.useGlobalPkgs = true;
-                home-manager.useUserPackages = true;
-                home-manager.users.runner = {
-                  imports = [ self.homeModules.keyroost-agent ];
-                  home.stateVersion = "24.11";
-                  services.keyroost-agent = {
-                    enable = true;
-                    ssh.enable = true;
-                    gpg = {
-                      enable = true;
-                      socket = ".gnupg/S.gpg-agent";
-                      version = pkgs.gnupg.version;
-                    };
-                    applets = "openpgp";
-                    connection = "persistent";
-                    idleTimeout = "5s";
-                    logLevel = "debug";
-                    pinentry.package = import ./nix/checks/mock-pinentry.nix { inherit pkgs; };
-                  };
-                };
-              }
-            )
-          ];
+        darwinConfigurations = import ./nix/checks/darwin.nix {
+          inherit
+            self
+            sftcrd
+            home-manager
+            nix-darwin
+            keyroostAgentModule
+            ;
+          pkgs = nixpkgs.legacyPackages.aarch64-darwin;
         };
       };
 
@@ -216,6 +156,7 @@
               keyroost-agent = config.packages.keyroost-agent-debug;
               ctx = inputs // {
                 inherit
+                  self
                   sftcrd
                   home-manager
                   keyroostctl
@@ -224,12 +165,19 @@
                   ;
               };
             in
-            { }
-            // (import ./nix/checks/e2e.nix ctx)
-            // (removeAttrs config.packages [ "default" ])
-            // pkgs.lib.optionalAttrs (system == "aarch64-darwin") {
-              darwin-ci = self.darwinConfigurations.ci.system;
-            };
+            { } // (import ./nix/checks/e2e.nix ctx) // (removeAttrs config.packages [ "default" ]);
+
+          apps = import ./nix/apps (
+            inputs
+            // {
+              inherit
+                self
+                nix-darwin
+                keyroostctl
+                ;
+              keyroost-agent = config.packages.keyroost-agent-debug;
+            }
+          );
 
           devShells.default = config.devShells.rust;
         };

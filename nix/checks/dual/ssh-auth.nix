@@ -59,47 +59,26 @@ in
     };
   };
 
-  testScript =
-    { ... }:
-    let
-      bash = command: "XDG_RUNTIME_DIR=/run/user/1000 bash -il -c ${pkgs.lib.escapeShellArg command}";
-      su = command: "su - testuser -c ${pkgs.lib.escapeShellArg (bash command)}";
-      toPythonString = string: builtins.toJSON string;
-      sshCmd =
-        pubFile:
-        toPythonString (su ''
-          ssh -n \
-          -o BatchMode=yes \
-          -o StrictHostKeyChecking=no \
-          -o UserKnownHostsFile=/dev/null \
-          -o IdentitiesOnly=yes \
-          -i ${pubFile} \
-          -T testuser@localhost echo ok
-        '');
-    in
-    ''
-      host.wait_for_unit("sshd.service")
-      host.wait_for_unit("keyroost-agent-ssh.socket", "testuser")
+  testScript = ''
+    wait_for_sshd()
+    wait_for_agent_sockets(ssh=True)
 
-      socket = "/run/user/1000/keyroost-agent/ssh.socket"
-      host.wait_for_file(socket)
+    # Verify ssh-add -L lists identities from both PIV and OpenPGP applets
+    identities = run_user("ssh-add -L").strip().splitlines()
+    expected_piv = "${pivPubKey} PIV 87654321:Authentication"
+    expected_pgp = "${pgpAuthPubKey} OpenPGP 87654321:Auth"
+    assert expected_piv in identities, f"Missing PIV identity in:\n{identities}"
+    assert expected_pgp in identities, f"Missing OpenPGP identity in:\n{identities}"
 
-      # Verify ssh-add -L lists identities from both PIV and OpenPGP applets
-      identities = host.succeed(${toPythonString (su "ssh-add -L")}).strip().splitlines()
-      expected_piv = "${pivPubKey} PIV 87654321:Authentication"
-      expected_pgp = "${pgpAuthPubKey} OpenPGP 87654321:Auth"
-      assert expected_piv in identities, f"Missing PIV identity in:\n{identities}"
-      assert expected_pgp in identities, f"Missing OpenPGP identity in:\n{identities}"
+    # Authenticate with PIV, then OpenPGP, then PIV again (auto-selected ephemeral mode)
+    for pub_file in ["${pivPubFile}", "${pgpAuthPubFile}", "${pivPubFile}"]:
+        run_user("printf '123456\n' > /tmp/pinentry-responses")
+        ssh_output = ssh_auth(pub_file)
+        assert ssh_output == "ok", f"Expected 'ok', got {ssh_output!r}"
 
-      # Authenticate with PIV, then OpenPGP, then PIV again (auto-selected ephemeral mode)
-      for ssh_cmd in [${sshCmd pivPubFile}, ${sshCmd pgpAuthPubFile}, ${sshCmd pivPubFile}]:
-          host.succeed(${toPythonString (su "printf '123456\n' > /tmp/pinentry-responses")})
-          ssh_output = host.succeed(ssh_cmd).strip()
-          assert ssh_output == "ok", f"Expected 'ok', got {ssh_output!r}"
-
-      pinentry_log = host.succeed("cat /tmp/pinentry-commands.log")
-      assert "SETDESC Please unlock PIV card 87654321" in pinentry_log, f"Missing PIV SETDESC in pinentry log:\n{pinentry_log}"
-      assert "SETDESC Please unlock OpenPGP card 87654321" in pinentry_log, f"Missing OpenPGP SETDESC in pinentry log:\n{pinentry_log}"
-      assert pinentry_log.count("GETPIN") == 3, f"Expected 3 GETPIN calls in dual-applet ephemeral mode, got:\n{pinentry_log}"
-    '';
+    pinentry_log = host.succeed("cat /tmp/pinentry-commands.log")
+    assert "SETDESC Please unlock PIV card 87654321" in pinentry_log, f"Missing PIV SETDESC in pinentry log:\n{pinentry_log}"
+    assert "SETDESC Please unlock OpenPGP card 87654321" in pinentry_log, f"Missing OpenPGP SETDESC in pinentry log:\n{pinentry_log}"
+    assert pinentry_log.count("GETPIN") == 3, f"Expected 3 GETPIN calls in dual-applet ephemeral mode, got:\n{pinentry_log}"
+  '';
 }
