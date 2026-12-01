@@ -10,10 +10,10 @@ let
   lib = pkgs.lib;
   darwinModule = sftcrd.darwinModules.sftcrd;
   mockPinentry = import ./mock-pinentry.nix { inherit pkgs; };
-  tests = import ./tests.nix lib;
+  tests = builtins.filter (lib.meta.availableOn pkgs.stdenv.hostPlatform) (import ./tests.nix lib);
 
   mkTestConfig =
-    { name, path }:
+    { name, path, ... }:
     let
       rawDef = import path;
       testDef = if builtins.isFunction rawDef then rawDef { inherit pkgs; } else rawDef;

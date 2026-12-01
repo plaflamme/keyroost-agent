@@ -29,4 +29,9 @@ lib.concatMap (
     name = "e2e-pinentry-cache";
     path = ./pinentry-cache.nix;
   }
+  {
+    name = "e2e-card-swap";
+    path = ./card-swap.nix;
+    meta.platforms = lib.platforms.linux;
+  }
 ]
