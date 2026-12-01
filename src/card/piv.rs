@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex, mpsc};
 
-use keyroost_piv::{KeyAlg, PinPolicy, PublicKey, Slot};
+use keyroost_piv::{KeyAlg, PinPolicy, PublicKey, Slot, fingerprint::AppletFingerprint};
 use keyroost_transport::{PivSession, PivSessionState, PivStatus, TransportError};
 use tokio::sync::oneshot;
 
@@ -10,57 +10,51 @@ use crate::{
     pinentry::{Applet, PinProvider, PinRequest, PinVerifyResult, PinentryEnv},
 };
 
-/// Standard 25-byte static placeholder FASC-N written by `yubico-piv-tool` and
-/// `keyroost-piv` when initializing a CHUID without a real federal FASC-N.
-const CHUID_FILLER_FASC_N: [u8; 25] = [
-    0xD4, 0xE7, 0x39, 0xDA, 0x73, 0x9C, 0xED, 0x39, 0xCE, 0x73, 0x9D, 0x83, 0x68, 0x58, 0x21, 0x08,
-    0x42, 0x10, 0x84, 0x21, 0xC8, 0x42, 0x10, 0xC3, 0xEB,
-];
-
-fn derive_fallback_serial(domain: &[u8], data: &[u8]) -> u128 {
-    use sha2::Digest;
-
-    let mut hasher = sha2::Sha256::new();
-    hasher.update(domain);
-    hasher.update(data);
-    let digest = hasher.finalize();
-    let mut bytes = [0u8; 16];
-    bytes.copy_from_slice(&digest[..16]);
-    u128::from_be_bytes(bytes)
+fn parse_yubikey_serial_str(serial: &str) -> Option<u128> {
+    let parsed = serial.trim().parse::<u128>().ok()?;
+    (parsed != 0).then_some(parsed)
 }
 
-fn resolve_piv_serial(status: &PivStatus) -> Result<u128, crate::Error> {
+/// Probe the `YubiKey` OTP applet for the hardware serial number outside of any
+/// active PC/SC transaction.
+///
+/// `YubiKey` 4 (firmware 4.x) and NEO do not support PIV `GET SERIAL` (`INS 0xF8`),
+/// so `keyroost-transport` <= 0.17 returns `PivStatus::serial == None` for them.
+/// This manual probe can be removed once `smith-agent` bumps to a
+/// `keyroost-transport` version containing
+/// <https://github.com/framefilter/keyroost/pull/306>.
+fn probe_yubikey_otp_serial(reader: &str) -> Option<u128> {
+    if !reader.to_ascii_lowercase().contains("yubikey") {
+        return None;
+    }
+    keyroost_transport::yubikey_ccid_serials()
+        .ok()?
+        .into_iter()
+        .find(|entry| entry.reader_name == reader)
+        .and_then(|entry| entry.serial)
+        .and_then(|serial| parse_yubikey_serial_str(&serial))
+}
+
+fn resolve_piv_serial(
+    status: &PivStatus,
+    otp_fallback: Option<u128>,
+) -> Result<u128, crate::Error> {
     if let Some(serial) = status.serial {
         return Ok(serial);
     }
 
-    if let Some(chuid) = &status.chuid {
-        if chuid.guid.iter().any(|&b| b != 0) {
-            let serial = match <[u8; 16]>::try_from(chuid.guid.as_slice()) {
-                Ok(bytes) => u128::from_be_bytes(bytes),
-                Err(_) => derive_fallback_serial(b"smithd:piv:chuid-guid:", &chuid.guid),
-            };
-            tracing::debug!(
-                serial,
-                guid_len = chuid.guid.len(),
-                "resolved PIV card serial from CHUID GUID fallback"
-            );
-            return Ok(serial);
-        }
-
-        if chuid.fasc_n.iter().any(|&b| b != 0) && chuid.fasc_n.as_slice() != CHUID_FILLER_FASC_N {
-            let serial = derive_fallback_serial(b"smithd:piv:chuid-fascn:", &chuid.fasc_n);
-            tracing::debug!(
-                serial,
-                fasc_n_len = chuid.fasc_n.len(),
-                "resolved PIV card serial from CHUID FASC-N fallback"
-            );
-            return Ok(serial);
-        }
+    if status.applet_fingerprint == AppletFingerprint::YubiKey
+        && let Some(serial) = otp_fallback
+    {
+        tracing::debug!(
+            serial,
+            "resolved PIV card serial from YubiKey OTP applet fallback"
+        );
+        return Ok(serial);
     }
 
     Err(crate::Error::Other(
-        "PIV card did not report a serial number or usable CHUID".into(),
+        "PIV card did not report a serial number".into(),
     ))
 }
 
@@ -429,8 +423,9 @@ impl PivCard {
             Some(slots) => dedup_slots(slots),
             None => default_slots(),
         };
+        let otp_serial = probe_yubikey_otp_serial(reader);
         PivSession::with_transaction(reader, |session| {
-            let serial = resolve_piv_serial(&session.status()?)?;
+            let serial = resolve_piv_serial(&session.status()?, otp_serial)?;
             list_keys_in_session(&slots, session, serial)
         })
     }
@@ -463,11 +458,12 @@ impl PivCard {
                 let slots = self.config.slots.clone();
                 let session_state = Arc::clone(&self.session_state);
                 tokio::task::spawn_blocking(move || {
+                    let otp_serial = probe_yubikey_otp_serial(&reader);
                     with_piv_transaction(&reader, &session_state, |session| {
                         let serial = if refresh {
-                            PivSlotSession::refresh(session)?
+                            PivSlotSession::refresh(session, otp_serial)?
                         } else {
-                            resolve_piv_serial(&session.status()?)?
+                            resolve_piv_serial(&session.status()?, otp_serial)?
                         };
                         list_keys_in_session(&slots, session, serial)
                     })
@@ -512,8 +508,9 @@ impl PivCard {
                 let prompt_desc = prompt_desc.map(ToOwned::to_owned);
                 let prompt_env = prompt_env.cloned();
                 tokio::task::spawn_blocking(move || {
+                    let otp_serial = probe_yubikey_otp_serial(&reader);
                     with_piv_transaction(&reader, &session_state, |session| {
-                        let serial = resolve_piv_serial(&session.status()?)?;
+                        let serial = resolve_piv_serial(&session.status()?, otp_serial)?;
                         sign_raw_in_session(
                             session,
                             slot,
@@ -568,10 +565,12 @@ impl PivCard {
                 move |rx| {
                     std::thread::spawn(move || {
                         run_worker(&rx, |pending, rx| {
+                            let otp_serial = probe_yubikey_otp_serial(&reader);
                             let exit = with_piv_transaction(&reader, &session_state, |session| {
                                 // Read serial ONCE when the persistent session opens: on Token2 cards,
                                 // `status()` performs a cross-applet OTP read which resets PIV PIN state.
-                                let mut serial = resolve_piv_serial(&session.status()?)?;
+                                let mut serial =
+                                    resolve_piv_serial(&session.status()?, otp_serial)?;
                                 let (first_req, first_reply) = pending
                                     .take()
                                     .expect("pending request present when entering transaction");
@@ -582,7 +581,8 @@ impl PivCard {
                                     |req| match req {
                                         PivRequest::ListKeys { refresh } => {
                                             if refresh {
-                                                serial = PivSlotSession::refresh(session)?;
+                                                serial =
+                                                    PivSlotSession::refresh(session, otp_serial)?;
                                             }
                                             list_keys_in_session(&config.slots, session, serial)
                                                 .map(PivResponse::Keys)
@@ -741,7 +741,7 @@ trait PivSigner {
 }
 
 trait PivSlotSession: PivSigner {
-    fn refresh(&mut self) -> Result<u128, crate::Error>;
+    fn refresh(&mut self, otp_fallback: Option<u128>) -> Result<u128, crate::Error>;
     fn read_certificate(&mut self, slot: Slot) -> Result<Option<Vec<u8>>, TransportError>;
     fn slot_policy(&mut self, slot: Slot) -> Option<(PinPolicy, keyroost_piv::TouchPolicy)>;
 }
@@ -762,10 +762,10 @@ impl PivSigner for PivSession<'_> {
 }
 
 impl PivSlotSession for PivSession<'_> {
-    fn refresh(&mut self) -> Result<u128, crate::Error> {
+    fn refresh(&mut self, otp_fallback: Option<u128>) -> Result<u128, crate::Error> {
         Self::refresh(self)?;
         let status = self.status()?;
-        resolve_piv_serial(&status)
+        resolve_piv_serial(&status, otp_fallback)
     }
 
     fn read_certificate(&mut self, slot: Slot) -> Result<Option<Vec<u8>>, TransportError> {
@@ -1957,7 +1957,7 @@ mod tests {
     }
 
     impl PivSlotSession for MockSlotSession {
-        fn refresh(&mut self) -> Result<u128, crate::Error> {
+        fn refresh(&mut self, _otp_fallback: Option<u128>) -> Result<u128, crate::Error> {
             self.refreshes += 1;
             Ok(self.refreshed_serial)
         }
@@ -2061,97 +2061,66 @@ mod tests {
         assert_eq!(cancel_provider.pinentry().prompts(), 1);
     }
 
-    fn make_chuid(guid: Vec<u8>, fasc_n: Vec<u8>) -> keyroost_piv::Chuid {
-        keyroost_piv::Chuid {
-            fasc_n,
-            guid,
+    #[test]
+    fn parse_yubikey_serial_str_parses_non_zero_and_rejects_invalid() {
+        assert_eq!(
+            super::parse_yubikey_serial_str("12345678"),
+            Some(12_345_678)
+        );
+        assert_eq!(super::parse_yubikey_serial_str(" 42 \n"), Some(42));
+        assert_eq!(super::parse_yubikey_serial_str("0"), None);
+        assert_eq!(super::parse_yubikey_serial_str(""), None);
+        assert_eq!(super::parse_yubikey_serial_str("not-a-number"), None);
+    }
+
+    #[test]
+    fn resolve_piv_serial_prefers_status_serial_over_otp_fallback() {
+        let mut status = super::PivStatus::default();
+        status.applet_fingerprint = super::AppletFingerprint::YubiKey;
+        status.serial = Some(0xDEAD_BEEF);
+
+        assert_eq!(
+            super::resolve_piv_serial(&status, Some(99_999)).unwrap(),
+            0xDEAD_BEEF
+        );
+    }
+
+    #[test]
+    fn resolve_piv_serial_uses_otp_fallback_for_yubikey() {
+        let mut status = super::PivStatus::default();
+        status.applet_fingerprint = super::AppletFingerprint::YubiKey;
+
+        assert_eq!(
+            super::resolve_piv_serial(&status, Some(16_909_060)).unwrap(),
+            16_909_060
+        );
+    }
+
+    #[test]
+    fn resolve_piv_serial_rejects_otp_fallback_for_non_yubikey() {
+        let status = super::PivStatus::default();
+        let err = super::resolve_piv_serial(&status, Some(16_909_060)).unwrap_err();
+        assert!(
+            err.to_string().contains("did not report a serial number"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn resolve_piv_serial_errors_when_no_serial_even_with_chuid() {
+        let mut status = super::PivStatus::default();
+        status.applet_fingerprint = super::AppletFingerprint::YubiKey;
+        status.chuid = Some(keyroost_piv::Chuid {
+            fasc_n: vec![0x99; 25],
+            guid: vec![0x11; 16],
             expiration: Vec::new(),
             signature: Vec::new(),
             lrc: Vec::new(),
-        }
-    }
+        });
 
-    #[test]
-    fn resolve_piv_serial_prefers_status_serial_over_chuid() {
-        let mut status = super::PivStatus::default();
-        status.serial = Some(0xDEAD_BEEF);
-        status.chuid = Some(make_chuid(vec![0x11; 16], vec![0x22; 25]));
-
-        assert_eq!(super::resolve_piv_serial(&status).unwrap(), 0xDEAD_BEEF);
-    }
-
-    #[test]
-    fn resolve_piv_serial_uses_16_byte_chuid_guid_directly() {
-        let guid: [u8; 16] = [
-            0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, 0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54,
-            0x32, 0x10,
-        ];
-        let mut status = super::PivStatus::default();
-        status.chuid = Some(make_chuid(
-            guid.to_vec(),
-            super::CHUID_FILLER_FASC_N.to_vec(),
-        ));
-
-        assert_eq!(
-            super::resolve_piv_serial(&status).unwrap(),
-            u128::from_be_bytes(guid)
-        );
-    }
-
-    #[test]
-    fn resolve_piv_serial_hashes_non_16_byte_chuid_guid_deterministically() {
-        let guid = vec![0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x01, 0x02];
-        let mut status = super::PivStatus::default();
-        status.chuid = Some(make_chuid(guid.clone(), Vec::new()));
-
-        let first = super::resolve_piv_serial(&status).unwrap();
-        let second = super::resolve_piv_serial(&status).unwrap();
-        assert_eq!(first, second);
-        assert_eq!(
-            first,
-            super::derive_fallback_serial(b"smithd:piv:chuid-guid:", &guid)
-        );
-    }
-
-    #[test]
-    fn resolve_piv_serial_falls_through_all_zero_guid_to_non_filler_fasc_n() {
-        let fasc_n = vec![0x99; 25];
-        let mut status = super::PivStatus::default();
-        status.chuid = Some(make_chuid(vec![0u8; 16], fasc_n.clone()));
-
-        let serial = super::resolve_piv_serial(&status).unwrap();
-        assert_eq!(
-            serial,
-            super::derive_fallback_serial(b"smithd:piv:chuid-fascn:", &fasc_n)
-        );
-
-        // Empty GUID also falls through to non-filler FASC-N.
-        status.chuid = Some(make_chuid(Vec::new(), fasc_n));
-        assert_eq!(super::resolve_piv_serial(&status).unwrap(), serial);
-    }
-
-    #[test]
-    fn resolve_piv_serial_rejects_static_filler_and_empty_fasc_n() {
-        let mut status = super::PivStatus::default();
-        status.chuid = Some(make_chuid(
-            vec![0u8; 16],
-            super::CHUID_FILLER_FASC_N.to_vec(),
-        ));
-        assert!(super::resolve_piv_serial(&status).is_err());
-
-        status.chuid = Some(make_chuid(Vec::new(), vec![0u8; 25]));
-        assert!(super::resolve_piv_serial(&status).is_err());
-
-        status.chuid = Some(make_chuid(Vec::new(), Vec::new()));
-        assert!(super::resolve_piv_serial(&status).is_err());
-    }
-
-    #[test]
-    fn resolve_piv_serial_errors_when_no_serial_and_no_chuid() {
-        let status = super::PivStatus::default();
-        let err = super::resolve_piv_serial(&status).unwrap_err();
+        let err = super::resolve_piv_serial(&status, None).unwrap_err();
         assert!(
-            err.to_string().contains("serial number or usable CHUID"),
+            err.to_string().contains("did not report a serial number"),
             "unexpected error: {err}"
         );
     }
