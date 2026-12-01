@@ -15,7 +15,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct PinCacheKey {
     applet: Applet,
-    serial: Option<u128>,
+    serial: u128,
 }
 
 struct PinCacheEntry {
@@ -63,19 +63,19 @@ impl PinCache {
         }
     }
 
-    fn get(&self, applet: Applet, serial: Option<u128>) -> Option<SecretBox<str>> {
+    fn get(&self, applet: Applet, serial: u128) -> Option<SecretBox<str>> {
         self.get_at(applet, serial, Instant::now())
     }
 
-    fn touch(&self, applet: Applet, serial: Option<u128>) {
+    fn touch(&self, applet: Applet, serial: u128) {
         self.touch_at(applet, serial, Instant::now());
     }
 
-    fn insert(&self, applet: Applet, serial: Option<u128>, pin: SecretBox<str>) {
+    fn insert(&self, applet: Applet, serial: u128, pin: SecretBox<str>) {
         self.insert_at(applet, serial, pin, Instant::now());
     }
 
-    fn evict(&self, applet: Applet, serial: Option<u128>) {
+    fn evict(&self, applet: Applet, serial: u128) {
         let removed = {
             let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             inner
@@ -101,7 +101,7 @@ impl PinCache {
     }
 
     #[cfg(test)]
-    fn expires_at(&self, applet: Applet, serial: Option<u128>) -> Option<Instant> {
+    fn expires_at(&self, applet: Applet, serial: u128) -> Option<Instant> {
         let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         inner
             .entries
@@ -109,7 +109,7 @@ impl PinCache {
             .map(|entry| entry.expires_at)
     }
 
-    fn get_at(&self, applet: Applet, serial: Option<u128>, now: Instant) -> Option<SecretBox<str>> {
+    fn get_at(&self, applet: Applet, serial: u128, now: Instant) -> Option<SecretBox<str>> {
         let key = PinCacheKey { applet, serial };
         let (result, evicted) = {
             let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -134,7 +134,7 @@ impl PinCache {
         result
     }
 
-    fn touch_at(&self, applet: Applet, serial: Option<u128>, now: Instant) {
+    fn touch_at(&self, applet: Applet, serial: u128, now: Instant) {
         let key = PinCacheKey { applet, serial };
         let changed = {
             let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -162,7 +162,7 @@ impl PinCache {
         }
     }
 
-    fn insert_at(&self, applet: Applet, serial: Option<u128>, pin: SecretBox<str>, now: Instant) {
+    fn insert_at(&self, applet: Applet, serial: u128, pin: SecretBox<str>, now: Instant) {
         let key = PinCacheKey { applet, serial };
         {
             let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -271,21 +271,17 @@ impl<P> MemoryCachedPinProvider<P> {
     }
 
     #[cfg(test)]
-    pub(crate) fn cached_pin(
-        &self,
-        applet: Applet,
-        serial: Option<u128>,
-    ) -> Option<SecretBox<str>> {
+    pub(crate) fn cached_pin(&self, applet: Applet, serial: u128) -> Option<SecretBox<str>> {
         self.cache.get(applet, serial)
     }
 
     #[cfg(test)]
-    pub(crate) fn seed_pin(&self, applet: Applet, serial: Option<u128>, pin: SecretBox<str>) {
+    pub(crate) fn seed_pin(&self, applet: Applet, serial: u128, pin: SecretBox<str>) {
         self.cache.insert(applet, serial, pin);
     }
 
     #[cfg(test)]
-    pub(crate) fn expires_at(&self, applet: Applet, serial: Option<u128>) -> Option<Instant> {
+    pub(crate) fn expires_at(&self, applet: Applet, serial: u128) -> Option<Instant> {
         self.cache.expires_at(applet, serial)
     }
 }
@@ -307,7 +303,7 @@ impl<P: Pinentry + Send + Sync> PinProvider for MemoryCachedPinProvider<P> {
                 Ok(PinVerifyResult::Rejected(_)) => {
                     tracing::debug!(
                         applet = %request.applet,
-                        serial = ?request.serial,
+                        serial = request.serial,
                         "cached PIN rejected by card, evicting and re-prompting"
                     );
                     self.cache.evict(request.applet, request.serial);
@@ -370,17 +366,17 @@ mod tests {
     fn miss_on_empty_cache() {
         let cache = PinCache::new(Duration::from_secs(60), None);
         let now = Instant::now();
-        assert!(cache.get_at(Applet::Piv, Some(1), now).is_none());
-        assert!(cache.get_at(Applet::OpenPgp, None, now).is_none());
+        assert!(cache.get_at(Applet::Piv, 1, now).is_none());
+        assert!(cache.get_at(Applet::OpenPgp, 2, now).is_none());
     }
 
     #[test]
     fn insert_and_get_hit() {
         let cache = PinCache::new(Duration::from_secs(60), None);
         let now = Instant::now();
-        cache.insert_at(Applet::Piv, Some(42), secret("123456"), now);
+        cache.insert_at(Applet::Piv, 42, secret("123456"), now);
 
-        let hit = cache.get_at(Applet::Piv, Some(42), now);
+        let hit = cache.get_at(Applet::Piv, 42, now);
         assert_eq!(
             hit.as_ref().map(ExposeSecret::expose_secret),
             Some("123456")
@@ -391,18 +387,18 @@ mod tests {
     fn get_does_not_refresh_sliding_ttl() {
         let cache = PinCache::new(Duration::from_secs(60), None);
         let t0 = Instant::now();
-        cache.insert_at(Applet::Piv, Some(1), secret("123456"), t0);
+        cache.insert_at(Applet::Piv, 1, secret("123456"), t0);
 
         // Lookup near expiry should succeed but NOT extend TTL.
         assert!(
             cache
-                .get_at(Applet::Piv, Some(1), t0 + Duration::from_secs(50))
+                .get_at(Applet::Piv, 1, t0 + Duration::from_secs(50))
                 .is_some()
         );
         // At t0 + 60s, entry must be expired.
         assert!(
             cache
-                .get_at(Applet::Piv, Some(1), t0 + Duration::from_secs(60))
+                .get_at(Applet::Piv, 1, t0 + Duration::from_secs(60))
                 .is_none()
         );
         assert_eq!(entry_count(&cache), 0);
@@ -412,19 +408,19 @@ mod tests {
     fn sliding_ttl_extends_on_touch() {
         let cache = PinCache::new(Duration::from_secs(60), None);
         let t0 = Instant::now();
-        cache.insert_at(Applet::Piv, Some(1), secret("123456"), t0);
+        cache.insert_at(Applet::Piv, 1, secret("123456"), t0);
 
         // Touch at t0 + 40s -> expires_at becomes t0 + 100s.
-        cache.touch_at(Applet::Piv, Some(1), t0 + Duration::from_secs(40));
+        cache.touch_at(Applet::Piv, 1, t0 + Duration::from_secs(40));
 
         assert!(
             cache
-                .get_at(Applet::Piv, Some(1), t0 + Duration::from_secs(99))
+                .get_at(Applet::Piv, 1, t0 + Duration::from_secs(99))
                 .is_some()
         );
         assert!(
             cache
-                .get_at(Applet::Piv, Some(1), t0 + Duration::from_secs(100))
+                .get_at(Applet::Piv, 1, t0 + Duration::from_secs(100))
                 .is_none()
         );
         assert_eq!(entry_count(&cache), 0);
@@ -434,17 +430,17 @@ mod tests {
     fn expires_after_sliding_ttl_and_lazily_evicts() {
         let cache = PinCache::new(Duration::from_secs(30), None);
         let t0 = Instant::now();
-        cache.insert_at(Applet::OpenPgp, Some(7), secret("abcdef"), t0);
+        cache.insert_at(Applet::OpenPgp, 7, secret("abcdef"), t0);
         assert_eq!(entry_count(&cache), 1);
 
         assert!(
             cache
-                .get_at(Applet::OpenPgp, Some(7), t0 + Duration::from_secs(29))
+                .get_at(Applet::OpenPgp, 7, t0 + Duration::from_secs(29))
                 .is_some()
         );
         assert!(
             cache
-                .get_at(Applet::OpenPgp, Some(7), t0 + Duration::from_secs(30))
+                .get_at(Applet::OpenPgp, 7, t0 + Duration::from_secs(30))
                 .is_none()
         );
         assert_eq!(entry_count(&cache), 0);
@@ -454,19 +450,19 @@ mod tests {
     fn max_ttl_caps_touch_and_expires_at_created_plus_max_ttl() {
         let cache = PinCache::new(Duration::from_secs(60), Some(Duration::from_secs(100)));
         let t0 = Instant::now();
-        cache.insert_at(Applet::Piv, Some(1), secret("123456"), t0);
+        cache.insert_at(Applet::Piv, 1, secret("123456"), t0);
 
         // Touch at t0 + 50s would slide to t0 + 110s, but must be capped at t0 + 100s.
-        cache.touch_at(Applet::Piv, Some(1), t0 + Duration::from_secs(50));
+        cache.touch_at(Applet::Piv, 1, t0 + Duration::from_secs(50));
 
         assert!(
             cache
-                .get_at(Applet::Piv, Some(1), t0 + Duration::from_secs(99))
+                .get_at(Applet::Piv, 1, t0 + Duration::from_secs(99))
                 .is_some()
         );
         assert!(
             cache
-                .get_at(Applet::Piv, Some(1), t0 + Duration::from_secs(100))
+                .get_at(Applet::Piv, 1, t0 + Duration::from_secs(100))
                 .is_none()
         );
         assert_eq!(entry_count(&cache), 0);
@@ -476,16 +472,16 @@ mod tests {
     fn max_ttl_smaller_than_ttl_caps_initial_expiry() {
         let cache = PinCache::new(Duration::from_secs(60), Some(Duration::from_secs(20)));
         let t0 = Instant::now();
-        cache.insert_at(Applet::Piv, Some(1), secret("123456"), t0);
+        cache.insert_at(Applet::Piv, 1, secret("123456"), t0);
 
         assert!(
             cache
-                .get_at(Applet::Piv, Some(1), t0 + Duration::from_secs(19))
+                .get_at(Applet::Piv, 1, t0 + Duration::from_secs(19))
                 .is_some()
         );
         assert!(
             cache
-                .get_at(Applet::Piv, Some(1), t0 + Duration::from_secs(20))
+                .get_at(Applet::Piv, 1, t0 + Duration::from_secs(20))
                 .is_none()
         );
     }
@@ -494,13 +490,13 @@ mod tests {
     fn touch_past_max_ttl_evicts_entry() {
         let cache = PinCache::new(Duration::from_secs(60), Some(Duration::from_secs(100)));
         let t0 = Instant::now();
-        cache.insert_at(Applet::Piv, Some(1), secret("123456"), t0);
+        cache.insert_at(Applet::Piv, 1, secret("123456"), t0);
 
-        cache.touch_at(Applet::Piv, Some(1), t0 + Duration::from_secs(100));
+        cache.touch_at(Applet::Piv, 1, t0 + Duration::from_secs(100));
         assert_eq!(entry_count(&cache), 0);
         assert!(
             cache
-                .get_at(Applet::Piv, Some(1), t0 + Duration::from_secs(100))
+                .get_at(Applet::Piv, 1, t0 + Duration::from_secs(100))
                 .is_none()
         );
     }
@@ -510,18 +506,18 @@ mod tests {
         for max_ttl in [None, Some(Duration::ZERO)] {
             let cache = PinCache::new(Duration::from_secs(60), max_ttl);
             let t0 = Instant::now();
-            cache.insert_at(Applet::Piv, Some(1), secret("123456"), t0);
+            cache.insert_at(Applet::Piv, 1, secret("123456"), t0);
 
             for step in 1..=10 {
                 let t = t0 + Duration::from_secs(50 * step);
-                assert!(cache.get_at(Applet::Piv, Some(1), t).is_some());
-                cache.touch_at(Applet::Piv, Some(1), t);
+                assert!(cache.get_at(Applet::Piv, 1, t).is_some());
+                cache.touch_at(Applet::Piv, 1, t);
             }
 
             // Still valid 50s after the 10th touch (t0 + 550s).
             assert!(
                 cache
-                    .get_at(Applet::Piv, Some(1), t0 + Duration::from_secs(550))
+                    .get_at(Applet::Piv, 1, t0 + Duration::from_secs(550))
                     .is_some()
             );
         }
@@ -531,23 +527,23 @@ mod tests {
     fn evict_removes_only_targeted_entry() {
         let cache = PinCache::new(Duration::from_secs(60), None);
         let t0 = Instant::now();
-        cache.insert_at(Applet::Piv, Some(1), secret("piv1"), t0);
-        cache.insert_at(Applet::Piv, Some(2), secret("piv2"), t0);
-        cache.insert_at(Applet::OpenPgp, Some(1), secret("pgp1"), t0);
+        cache.insert_at(Applet::Piv, 1, secret("piv1"), t0);
+        cache.insert_at(Applet::Piv, 2, secret("piv2"), t0);
+        cache.insert_at(Applet::OpenPgp, 1, secret("pgp1"), t0);
 
-        cache.evict(Applet::Piv, Some(1));
+        cache.evict(Applet::Piv, 1);
 
-        assert!(cache.get_at(Applet::Piv, Some(1), t0).is_none());
+        assert!(cache.get_at(Applet::Piv, 1, t0).is_none());
         assert_eq!(
             cache
-                .get_at(Applet::Piv, Some(2), t0)
+                .get_at(Applet::Piv, 2, t0)
                 .as_ref()
                 .map(ExposeSecret::expose_secret),
             Some("piv2")
         );
         assert_eq!(
             cache
-                .get_at(Applet::OpenPgp, Some(1), t0)
+                .get_at(Applet::OpenPgp, 1, t0)
                 .as_ref()
                 .map(ExposeSecret::expose_secret),
             Some("pgp1")
@@ -558,14 +554,14 @@ mod tests {
     fn clear_removes_all_entries() {
         let cache = PinCache::new(Duration::from_secs(60), None);
         let t0 = Instant::now();
-        cache.insert_at(Applet::Piv, Some(1), secret("piv1"), t0);
-        cache.insert_at(Applet::OpenPgp, None, secret("pgp"), t0);
+        cache.insert_at(Applet::Piv, 1, secret("piv1"), t0);
+        cache.insert_at(Applet::OpenPgp, 2, secret("pgp"), t0);
 
         cache.clear();
 
         assert_eq!(entry_count(&cache), 0);
-        assert!(cache.get_at(Applet::Piv, Some(1), t0).is_none());
-        assert!(cache.get_at(Applet::OpenPgp, None, t0).is_none());
+        assert!(cache.get_at(Applet::Piv, 1, t0).is_none());
+        assert!(cache.get_at(Applet::OpenPgp, 2, t0).is_none());
     }
 
     #[test]
@@ -573,40 +569,40 @@ mod tests {
         let cache = PinCache::new(Duration::from_secs(60), None);
         let t0 = Instant::now();
 
-        cache.insert_at(Applet::Piv, None, secret("piv-none"), t0);
-        cache.insert_at(Applet::Piv, Some(100), secret("piv-100"), t0);
-        cache.insert_at(Applet::OpenPgp, None, secret("pgp-none"), t0);
-        cache.insert_at(Applet::OpenPgp, Some(100), secret("pgp-100"), t0);
+        cache.insert_at(Applet::Piv, 50, secret("piv-50"), t0);
+        cache.insert_at(Applet::Piv, 100, secret("piv-100"), t0);
+        cache.insert_at(Applet::OpenPgp, 50, secret("pgp-50"), t0);
+        cache.insert_at(Applet::OpenPgp, 100, secret("pgp-100"), t0);
 
         assert_eq!(
             cache
-                .get_at(Applet::Piv, None, t0)
+                .get_at(Applet::Piv, 50, t0)
                 .as_ref()
                 .map(ExposeSecret::expose_secret),
-            Some("piv-none")
+            Some("piv-50")
         );
         assert_eq!(
             cache
-                .get_at(Applet::Piv, Some(100), t0)
+                .get_at(Applet::Piv, 100, t0)
                 .as_ref()
                 .map(ExposeSecret::expose_secret),
             Some("piv-100")
         );
         assert_eq!(
             cache
-                .get_at(Applet::OpenPgp, None, t0)
+                .get_at(Applet::OpenPgp, 50, t0)
                 .as_ref()
                 .map(ExposeSecret::expose_secret),
-            Some("pgp-none")
+            Some("pgp-50")
         );
         assert_eq!(
             cache
-                .get_at(Applet::OpenPgp, Some(100), t0)
+                .get_at(Applet::OpenPgp, 100, t0)
                 .as_ref()
                 .map(ExposeSecret::expose_secret),
             Some("pgp-100")
         );
-        assert!(cache.get_at(Applet::Piv, Some(200), t0).is_none());
+        assert!(cache.get_at(Applet::Piv, 200, t0).is_none());
     }
 
     #[test]
@@ -615,17 +611,17 @@ mod tests {
         let cache_b = cache_a.clone();
         let t0 = Instant::now();
 
-        cache_a.insert_at(Applet::Piv, Some(1), secret("shared"), t0);
+        cache_a.insert_at(Applet::Piv, 1, secret("shared"), t0);
         assert_eq!(
             cache_b
-                .get_at(Applet::Piv, Some(1), t0)
+                .get_at(Applet::Piv, 1, t0)
                 .as_ref()
                 .map(ExposeSecret::expose_secret),
             Some("shared")
         );
 
-        cache_b.evict(Applet::Piv, Some(1));
-        assert!(cache_a.get_at(Applet::Piv, Some(1), t0).is_none());
+        cache_b.evict(Applet::Piv, 1);
+        assert!(cache_a.get_at(Applet::Piv, 1, t0).is_none());
     }
 
     struct StubPinentry {
@@ -650,7 +646,7 @@ mod tests {
         fn prompt_pin(
             &self,
             _applet: Applet,
-            _serial: Option<u128>,
+            _serial: u128,
             options: PinPromptOptions<'_>,
         ) -> Result<Option<SecretBox<str>>, crate::Error> {
             assert!(!options.allow_external_cache);
@@ -669,7 +665,7 @@ mod tests {
         );
         let req = PinRequest {
             applet: Applet::Piv,
-            serial: Some(1),
+            serial: 1,
             allow_cache: true,
             description: None,
             env: None,
@@ -718,7 +714,7 @@ mod tests {
 
         // clear_cache evicts all cached PINs
         provider.clear_cache();
-        assert!(provider.cached_pin(Applet::Piv, Some(1)).is_none());
+        assert!(provider.cached_pin(Applet::Piv, 1).is_none());
 
         // Next call prompts again
         assert!(
@@ -739,7 +735,7 @@ mod tests {
             Duration::from_secs(60),
             None,
         );
-        provider.seed_pin(Applet::OpenPgp, Some(5), secret("cached"));
+        provider.seed_pin(Applet::OpenPgp, 5, secret("cached"));
 
         // allow_cache=false bypasses cached PIN and does not overwrite it
         assert!(
@@ -747,7 +743,7 @@ mod tests {
                 .verify_pin(
                     PinRequest {
                         applet: Applet::OpenPgp,
-                        serial: Some(5),
+                        serial: 5,
                         allow_cache: false,
                         description: None,
                         env: None,
@@ -762,7 +758,7 @@ mod tests {
         assert_eq!(provider.pinentry().prompts(), 1);
         assert_eq!(
             provider
-                .cached_pin(Applet::OpenPgp, Some(5))
+                .cached_pin(Applet::OpenPgp, 5)
                 .as_ref()
                 .map(ExposeSecret::expose_secret),
             Some("cached")
@@ -773,7 +769,7 @@ mod tests {
             .verify_pin(
                 PinRequest {
                     applet: Applet::OpenPgp,
-                    serial: Some(5),
+                    serial: 5,
                     allow_cache: true,
                     description: None,
                     env: None,
@@ -783,10 +779,10 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("blocked"));
         assert_eq!(provider.pinentry().prompts(), 1);
-        assert!(provider.cached_pin(Applet::OpenPgp, Some(5)).is_none());
+        assert!(provider.cached_pin(Applet::OpenPgp, 5).is_none());
     }
 
-    fn has_raw_entry(cache: &PinCache, applet: Applet, serial: Option<u128>) -> bool {
+    fn has_raw_entry(cache: &PinCache, applet: Applet, serial: u128) -> bool {
         cache
             .inner
             .lock()
@@ -818,16 +814,11 @@ mod tests {
     fn evict_expired_at_removes_expired_entries_and_returns_earliest_remaining() {
         let cache = PinCache::new(Duration::from_secs(60), None);
         let t0 = Instant::now();
-        cache.insert_at(Applet::Piv, Some(1), secret("piv1"), t0);
-        cache.insert_at(
-            Applet::Piv,
-            Some(2),
-            secret("piv2"),
-            t0 + Duration::from_secs(10),
-        );
+        cache.insert_at(Applet::Piv, 1, secret("piv1"), t0);
+        cache.insert_at(Applet::Piv, 2, secret("piv2"), t0 + Duration::from_secs(10));
         cache.insert_at(
             Applet::OpenPgp,
-            Some(3),
+            3,
             secret("pgp3"),
             t0 + Duration::from_secs(25),
         );
@@ -845,9 +836,9 @@ mod tests {
             Some(t0 + Duration::from_secs(70))
         );
         assert_eq!(entry_count(&cache), 2);
-        assert!(!has_raw_entry(&cache, Applet::Piv, Some(1)));
-        assert!(has_raw_entry(&cache, Applet::Piv, Some(2)));
-        assert!(has_raw_entry(&cache, Applet::OpenPgp, Some(3)));
+        assert!(!has_raw_entry(&cache, Applet::Piv, 1));
+        assert!(has_raw_entry(&cache, Applet::Piv, 2));
+        assert!(has_raw_entry(&cache, Applet::OpenPgp, 3));
 
         // At t0 + 85s, all remaining entries are expired.
         assert_eq!(cache.evict_expired_at(t0 + Duration::from_secs(85)), None);
@@ -858,8 +849,8 @@ mod tests {
     fn evict_expired_at_enforces_max_ttl_cap() {
         let cache = PinCache::new(Duration::from_secs(60), Some(Duration::from_secs(100)));
         let t0 = Instant::now();
-        cache.insert_at(Applet::Piv, Some(1), secret("123456"), t0);
-        cache.touch_at(Applet::Piv, Some(1), t0 + Duration::from_secs(50));
+        cache.insert_at(Applet::Piv, 1, secret("123456"), t0);
+        cache.touch_at(Applet::Piv, 1, t0 + Duration::from_secs(50));
 
         assert_eq!(
             cache.evict_expired_at(t0 + Duration::from_secs(99)),
@@ -879,7 +870,7 @@ mod tests {
         // Let the sweeper park on the empty cache first.
         tokio::task::yield_now().await;
 
-        provider.seed_pin(Applet::Piv, Some(1), secret("123456"));
+        provider.seed_pin(Applet::Piv, 1, secret("123456"));
         assert_eq!(provider.entry_count(), 1);
 
         // No get()/verify_pin()/clear_cache() call — sweeper must evict proactively.
@@ -889,7 +880,7 @@ mod tests {
         );
 
         // Seeding again after cache became empty must wake the sweeper and evict again.
-        provider.seed_pin(Applet::OpenPgp, Some(2), secret("654321"));
+        provider.seed_pin(Applet::OpenPgp, 2, secret("654321"));
         assert_eq!(provider.entry_count(), 1);
         assert!(
             wait_until(Duration::from_secs(1), || provider.entry_count() == 0).await,
@@ -902,13 +893,13 @@ mod tests {
         let (provider, _sweeper) =
             MemoryCachedPinProvider::new(StubPinentry::new([]), Duration::from_millis(90), None);
 
-        provider.seed_pin(Applet::Piv, Some(1), secret("123456"));
+        provider.seed_pin(Applet::Piv, 1, secret("123456"));
         assert_eq!(provider.entry_count(), 1);
 
         // Touch at ~45ms to extend deadline to ~135ms.
         tokio::time::sleep(Duration::from_millis(45)).await;
         assert_eq!(provider.entry_count(), 1);
-        provider.cache.touch(Applet::Piv, Some(1));
+        provider.cache.touch(Applet::Piv, 1);
 
         // Past the original 90ms TTL (~105ms total): entry must still be present.
         tokio::time::sleep(Duration::from_millis(60)).await;
@@ -934,25 +925,25 @@ mod tests {
         );
 
         // Entry 1 created at t0: expires at min(t0 + 120ms, t0 + 150ms) = t0 + 120ms.
-        provider.seed_pin(Applet::Piv, Some(1), secret("first"));
+        provider.seed_pin(Applet::Piv, 1, secret("first"));
 
         // At t0 + 70ms: touch entry 1 (sliding would be t0 + 190ms, capped at t0 + 150ms)
         // and insert entry 2 (expires at t0 + 190ms).
         tokio::time::sleep(Duration::from_millis(70)).await;
-        provider.cache.touch(Applet::Piv, Some(1));
-        provider.seed_pin(Applet::Piv, Some(2), secret("second"));
+        provider.cache.touch(Applet::Piv, 1);
+        provider.seed_pin(Applet::Piv, 2, secret("second"));
         assert_eq!(provider.entry_count(), 2);
 
         // Entry 1 must be proactively evicted at max_ttl while entry 2 is still alive.
         assert!(
             wait_until(Duration::from_secs(1), || {
-                !has_raw_entry(&provider.cache, Applet::Piv, Some(1))
+                !has_raw_entry(&provider.cache, Applet::Piv, 1)
             })
             .await,
             "expected entry 1 to be proactively evicted at max_ttl"
         );
         assert!(
-            has_raw_entry(&provider.cache, Applet::Piv, Some(2)),
+            has_raw_entry(&provider.cache, Applet::Piv, 2),
             "expected entry 2 (inserted when entry 1 was touched) to remain until its own expiry"
         );
 
@@ -979,7 +970,7 @@ mod tests {
         );
 
         // Verify no sweeper is running anymore: an expired entry stays in the raw map.
-        provider.seed_pin(Applet::Piv, Some(1), secret("123456"));
+        provider.seed_pin(Applet::Piv, 1, secret("123456"));
         tokio::time::sleep(Duration::from_millis(80)).await;
         assert_eq!(provider.entry_count(), 1);
     }

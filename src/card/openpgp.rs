@@ -9,6 +9,12 @@ use crate::{
     pinentry::{Applet, PinProvider, PinRequest, PinVerifyResult, PinentryEnv},
 };
 
+fn resolve_openpgp_serial(status: &OpenPgpStatus) -> Result<u128, crate::Error> {
+    status.full_serial().ok_or_else(|| {
+        crate::Error::Other("OpenPGP card did not report a valid serial number".into())
+    })
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct OpenPgpKeyInfo {
     pub(crate) slot: KeyCrt,
@@ -17,8 +23,9 @@ pub(crate) struct OpenPgpKeyInfo {
     #[allow(dead_code)]
     pub(crate) fingerprint: [u8; 20],
     pub(crate) aid: Vec<u8>,
+    #[allow(dead_code)]
     pub(crate) serial: Option<u32>,
-    pub(crate) full_serial: Option<u128>,
+    pub(crate) full_serial: u128,
 }
 
 /// Read-only snapshot of an `OpenPGP` card's status metadata.
@@ -39,12 +46,13 @@ pub(crate) struct OpenPgpCardStatus {
     #[allow(dead_code)]
     pub(crate) serial: Option<u32>,
     #[allow(dead_code)]
-    pub(crate) full_serial: Option<u128>,
+    pub(crate) full_serial: u128,
 }
 
 impl OpenPgpCardStatus {
-    fn from_status(reader: String, status: &OpenPgpStatus) -> Self {
-        Self {
+    fn from_status(reader: String, status: &OpenPgpStatus) -> Result<Self, crate::Error> {
+        let full_serial = resolve_openpgp_serial(status)?;
+        Ok(Self {
             reader,
             aid: status.aid.clone(),
             sig_attrs: status.sig_attrs.clone(),
@@ -58,8 +66,8 @@ impl OpenPgpCardStatus {
             tries_pw3: status.tries_pw3,
             signature_count: status.signature_count,
             serial: status.serial(),
-            full_serial: status.full_serial(),
-        }
+            full_serial,
+        })
     }
 }
 
@@ -72,12 +80,15 @@ struct OpenPgpStatusView<'a> {
     fingerprint_dec: [u8; 20],
     fingerprint_aut: [u8; 20],
     serial: Option<u32>,
-    full_serial: Option<u128>,
+    full_serial: u128,
 }
 
-impl<'a> From<&'a OpenPgpStatus> for OpenPgpStatusView<'a> {
-    fn from(status: &'a OpenPgpStatus) -> Self {
-        Self {
+impl<'a> TryFrom<&'a OpenPgpStatus> for OpenPgpStatusView<'a> {
+    type Error = crate::Error;
+
+    fn try_from(status: &'a OpenPgpStatus) -> Result<Self, Self::Error> {
+        let full_serial = resolve_openpgp_serial(status)?;
+        Ok(Self {
             aid: &status.aid,
             sig_attrs: &status.sig_attrs,
             dec_attrs: &status.dec_attrs,
@@ -86,8 +97,8 @@ impl<'a> From<&'a OpenPgpStatus> for OpenPgpStatusView<'a> {
             fingerprint_dec: status.fingerprint_dec,
             fingerprint_aut: status.fingerprint_aut,
             serial: status.serial(),
-            full_serial: status.full_serial(),
-        }
+            full_serial,
+        })
     }
 }
 
@@ -195,7 +206,7 @@ impl OpenPgpCard {
     ) -> Result<Vec<OpenPgpKeyInfo>, crate::Error> {
         let mut session = OpenPgpSession::open(reader)?;
         let status = session.status()?;
-        let status_view = OpenPgpStatusView::from(&status);
+        let status_view = OpenPgpStatusView::try_from(&status)?;
         list_keys_in_session(&mut session, &status_view, slots)
     }
 
@@ -231,7 +242,7 @@ impl OpenPgpCard {
         let card = self.clone();
         tokio::task::spawn_blocking(move || {
             card.with_session(|_session, status| {
-                Ok(OpenPgpCardStatus::from_status(card.reader.clone(), status))
+                OpenPgpCardStatus::from_status(card.reader.clone(), status)
             })
         })
         .await
@@ -251,7 +262,7 @@ impl OpenPgpCard {
         let slots = slots.to_vec();
         tokio::task::spawn_blocking(move || {
             card.with_session(|session, status| {
-                let status_view = OpenPgpStatusView::from(status);
+                let status_view = OpenPgpStatusView::try_from(status)?;
                 list_keys_in_session(session, &status_view, &slots)
             })
         })
@@ -273,10 +284,11 @@ impl OpenPgpCard {
         let prompt_env = prompt_env.cloned();
         tokio::task::spawn_blocking(move || {
             card.with_session(|session, status| {
+                let current_serial = resolve_openpgp_serial(status)?;
                 sign_raw_in_session(
                     session,
                     slot,
-                    status.full_serial(),
+                    current_serial,
                     expected_serial,
                     &data,
                     card.pin_provider.as_ref(),
@@ -302,9 +314,10 @@ impl OpenPgpCard {
         let prompt_env = prompt_env.cloned();
         tokio::task::spawn_blocking(move || {
             card.with_session(|session, status| {
+                let current_serial = resolve_openpgp_serial(status)?;
                 decrypt_rsa_in_session(
                     session,
-                    status.full_serial(),
+                    current_serial,
                     expected_serial,
                     &cryptogram,
                     card.pin_provider.as_ref(),
@@ -330,9 +343,10 @@ impl OpenPgpCard {
         let prompt_env = prompt_env.cloned();
         tokio::task::spawn_blocking(move || {
             card.with_session(|session, status| {
+                let current_serial = resolve_openpgp_serial(status)?;
                 decrypt_ecdh_in_session(
                     session,
-                    status.full_serial(),
+                    current_serial,
                     expected_serial,
                     &ephemeral_point,
                     card.pin_provider.as_ref(),
@@ -490,7 +504,7 @@ fn classify_openpgp_verify(
 fn execute_with_pin<S: OpenPgpOps>(
     ops: &mut S,
     pw_ref: u8,
-    serial: Option<u128>,
+    serial: u128,
     pin_provider: &dyn PinProvider,
     prompt_desc: Option<&str>,
     prompt_env: Option<&PinentryEnv>,
@@ -525,7 +539,7 @@ fn execute_with_pin<S: OpenPgpOps>(
 fn execute_checked<S: OpenPgpOps>(
     ops: &mut S,
     pw_ref: u8,
-    current_serial: Option<u128>,
+    current_serial: u128,
     expected_serial: Option<u128>,
     pin_provider: &dyn PinProvider,
     prompt_desc: Option<&str>,
@@ -533,11 +547,11 @@ fn execute_checked<S: OpenPgpOps>(
     op: impl FnMut(&mut S) -> Result<Vec<u8>, TransportError>,
 ) -> Result<CardOperationOutcome<Vec<u8>>, crate::Error> {
     if let Some(expected) = expected_serial
-        && current_serial != Some(expected)
+        && current_serial != expected
     {
         tracing::debug!(
             expected_serial = expected,
-            ?current_serial,
+            current_serial,
             "OpenPGP card serial changed"
         );
         return Ok(CardOperationOutcome::NotFound);
@@ -566,7 +580,7 @@ fn execute_checked<S: OpenPgpOps>(
 fn sign_raw_in_session(
     ops: &mut impl OpenPgpOps,
     slot: KeyCrt,
-    current_serial: Option<u128>,
+    current_serial: u128,
     expected_serial: Option<u128>,
     data: &[u8],
     pin_provider: &dyn PinProvider,
@@ -601,7 +615,7 @@ fn sign_raw_in_session(
 
 fn decrypt_rsa_in_session(
     ops: &mut impl OpenPgpOps,
-    current_serial: Option<u128>,
+    current_serial: u128,
     expected_serial: Option<u128>,
     cryptogram: &[u8],
     pin_provider: &dyn PinProvider,
@@ -622,7 +636,7 @@ fn decrypt_rsa_in_session(
 
 fn decrypt_ecdh_in_session(
     ops: &mut impl OpenPgpOps,
-    current_serial: Option<u128>,
+    current_serial: u128,
     expected_serial: Option<u128>,
     ephemeral_point: &[u8],
     pin_provider: &dyn PinProvider,
@@ -719,7 +733,7 @@ mod tests {
         fn prompt_pin(
             &self,
             _applet: Applet,
-            _serial: Option<u128>,
+            _serial: u128,
             options: PinPromptOptions<'_>,
         ) -> Result<Option<SecretBox<str>>, crate::Error> {
             self.calls.lock().unwrap().push(PromptCall {
@@ -858,7 +872,7 @@ mod tests {
         ops: &mut impl OpenPgpOps,
         slot: KeyCrt,
         prepared: &[u8],
-        serial: Option<u128>,
+        serial: u128,
         pin_provider: &dyn PinProvider,
     ) -> Result<Option<Vec<u8>>, crate::Error> {
         let pw_ref = match slot {
@@ -889,8 +903,8 @@ mod tests {
     fn already_verified_card_signs_without_prompting() {
         let mut signer = MockOps::new(true, vec![1, 2, 3]);
         let provider = DirectPinProvider::new(MockPinentry::new(Some("123456")));
-        let res = sign_with_pin_helper(&mut signer, KeyCrt::Sign, b"digest", Some(1234), &provider)
-            .unwrap();
+        let res =
+            sign_with_pin_helper(&mut signer, KeyCrt::Sign, b"digest", 1234, &provider).unwrap();
 
         assert_eq!(res, Some(vec![1, 2, 3]));
         assert_eq!(provider.pinentry().prompts(), 0);
@@ -904,7 +918,7 @@ mod tests {
             &mut auth_signer,
             KeyCrt::Auth,
             b"digest",
-            Some(1234),
+            1234,
             &auth_provider,
         )
         .unwrap();
@@ -920,8 +934,8 @@ mod tests {
     fn sign_slot_verifies_pw1_sign_and_retries_pso_sign() {
         let mut signer = MockOps::new(false, vec![1, 2, 3]);
         let provider = DirectPinProvider::new(MockPinentry::new(Some("123456")));
-        let res = sign_with_pin_helper(&mut signer, KeyCrt::Sign, b"digest", Some(1234), &provider)
-            .unwrap();
+        let res =
+            sign_with_pin_helper(&mut signer, KeyCrt::Sign, b"digest", 1234, &provider).unwrap();
 
         assert_eq!(res, Some(vec![1, 2, 3]));
         assert_eq!(provider.pinentry().prompts(), 1);
@@ -934,8 +948,8 @@ mod tests {
     fn auth_slot_verifies_pw1_other_and_retries_internal_authenticate() {
         let mut signer = MockOps::new(false, vec![4, 5, 6]);
         let provider = DirectPinProvider::new(MockPinentry::new(Some("123456")));
-        let res = sign_with_pin_helper(&mut signer, KeyCrt::Auth, b"digest", Some(1234), &provider)
-            .unwrap();
+        let res =
+            sign_with_pin_helper(&mut signer, KeyCrt::Auth, b"digest", 1234, &provider).unwrap();
 
         assert_eq!(res, Some(vec![4, 5, 6]));
         assert_eq!(provider.pinentry().prompts(), 1);
@@ -948,8 +962,8 @@ mod tests {
     fn cancelled_pin_returns_none_without_verifying() {
         let mut signer = MockOps::new(false, vec![7, 8, 9]);
         let provider = DirectPinProvider::new(MockPinentry::new(None));
-        let res = sign_with_pin_helper(&mut signer, KeyCrt::Auth, b"digest", Some(1234), &provider)
-            .unwrap();
+        let res =
+            sign_with_pin_helper(&mut signer, KeyCrt::Auth, b"digest", 1234, &provider).unwrap();
 
         assert_eq!(res, None);
         assert_eq!(provider.pinentry().prompts(), 1);
@@ -968,7 +982,7 @@ mod tests {
         });
         let provider = DirectPinProvider::new(MockPinentry::new(Some("123456")));
 
-        let err = sign_with_pin_helper(&mut signer, KeyCrt::Auth, b"digest", Some(1234), &provider)
+        let err = sign_with_pin_helper(&mut signer, KeyCrt::Auth, b"digest", 1234, &provider)
             .unwrap_err();
 
         assert!(matches!(err, crate::Error::Other(_)));
@@ -988,33 +1002,31 @@ mod tests {
 
         let mut signer1 = MockOps::new(false, vec![1, 2, 3]);
         let res1 =
-            sign_with_pin_helper(&mut signer1, KeyCrt::Sign, b"digest", Some(1234), &provider)
-                .unwrap();
+            sign_with_pin_helper(&mut signer1, KeyCrt::Sign, b"digest", 1234, &provider).unwrap();
 
         assert_eq!(res1, Some(vec![1, 2, 3]));
         assert_eq!(provider.pinentry().prompts(), 1);
         assert_eq!(signer1.verified_refs, vec![PW1_SIGN]);
         assert_eq!(
             provider
-                .cached_pin(Applet::OpenPgp, Some(1234))
+                .cached_pin(Applet::OpenPgp, 1234)
                 .as_ref()
                 .map(ExposeSecret::expose_secret),
             Some("123456")
         );
-        let expires_before = provider.expires_at(Applet::OpenPgp, Some(1234)).unwrap();
+        let expires_before = provider.expires_at(Applet::OpenPgp, 1234).unwrap();
 
         std::thread::sleep(Duration::from_millis(2));
 
         let mut signer2 = MockOps::new(false, vec![4, 5, 6]);
         let res2 =
-            sign_with_pin_helper(&mut signer2, KeyCrt::Auth, b"digest", Some(1234), &provider)
-                .unwrap();
+            sign_with_pin_helper(&mut signer2, KeyCrt::Auth, b"digest", 1234, &provider).unwrap();
 
         assert_eq!(res2, Some(vec![4, 5, 6]));
         assert_eq!(provider.pinentry().prompts(), 1);
         assert_eq!(signer2.verified_refs, vec![PW1_OTHER]);
         assert_eq!(signer2.verified_pins, vec![b"123456".to_vec()]);
-        let expires_after = provider.expires_at(Applet::OpenPgp, Some(1234)).unwrap();
+        let expires_after = provider.expires_at(Applet::OpenPgp, 1234).unwrap();
         assert!(expires_after > expires_before);
     }
 
@@ -1027,13 +1039,13 @@ mod tests {
         );
         let mut signer = MockOps::new(false, vec![1, 2, 3]);
 
-        let err = sign_with_pin_helper(&mut signer, KeyCrt::Sign, b"digest", Some(1234), &provider)
+        let err = sign_with_pin_helper(&mut signer, KeyCrt::Sign, b"digest", 1234, &provider)
             .unwrap_err();
 
         assert!(matches!(err, crate::Error::Other(_)));
         assert_eq!(provider.pinentry().prompts(), 1);
         assert_eq!(signer.verified_refs, vec![PW1_SIGN]);
-        assert!(provider.cached_pin(Applet::OpenPgp, Some(1234)).is_none());
+        assert!(provider.cached_pin(Applet::OpenPgp, 1234).is_none());
     }
 
     #[tokio::test]
@@ -1067,14 +1079,13 @@ mod tests {
                 Duration::from_secs(60),
                 None,
             );
-            provider.seed_pin(Applet::OpenPgp, Some(1234), secret("stale1"));
+            provider.seed_pin(Applet::OpenPgp, 1234, secret("stale1"));
 
             let mut signer = MockOps::new(false, vec![9, 8, 7]);
             signer.verify_handler = handler;
 
-            let res =
-                sign_with_pin_helper(&mut signer, KeyCrt::Auth, b"digest", Some(1234), &provider)
-                    .unwrap();
+            let res = sign_with_pin_helper(&mut signer, KeyCrt::Auth, b"digest", 1234, &provider)
+                .unwrap();
 
             assert_eq!(res, Some(vec![9, 8, 7]));
             assert_eq!(provider.pinentry().prompts(), 1);
@@ -1085,7 +1096,7 @@ mod tests {
             );
             assert_eq!(
                 provider
-                    .cached_pin(Applet::OpenPgp, Some(1234))
+                    .cached_pin(Applet::OpenPgp, 1234)
                     .as_ref()
                     .map(ExposeSecret::expose_secret),
                 Some("123456")
@@ -1097,17 +1108,17 @@ mod tests {
     async fn wrong_cached_pin_with_cancelled_reprompt_evicts_and_returns_none() {
         let (provider, _sweeper) =
             MemoryCachedPinProvider::new(MockPinentry::new(None), Duration::from_secs(60), None);
-        provider.seed_pin(Applet::OpenPgp, Some(1234), secret("stale1"));
+        provider.seed_pin(Applet::OpenPgp, 1234, secret("stale1"));
 
         let mut signer = MockOps::new(false, vec![9, 8, 7]);
 
-        let res = sign_with_pin_helper(&mut signer, KeyCrt::Auth, b"digest", Some(1234), &provider)
-            .unwrap();
+        let res =
+            sign_with_pin_helper(&mut signer, KeyCrt::Auth, b"digest", 1234, &provider).unwrap();
 
         assert_eq!(res, None);
         assert_eq!(provider.pinentry().prompts(), 1);
         assert_eq!(signer.verified_refs, vec![PW1_OTHER]);
-        assert!(provider.cached_pin(Applet::OpenPgp, Some(1234)).is_none());
+        assert!(provider.cached_pin(Applet::OpenPgp, 1234).is_none());
     }
 
     #[tokio::test]
@@ -1146,19 +1157,18 @@ mod tests {
                 Duration::from_secs(60),
                 None,
             );
-            provider.seed_pin(Applet::OpenPgp, Some(1234), secret("123456"));
+            provider.seed_pin(Applet::OpenPgp, 1234, secret("123456"));
 
             let mut signer = MockOps::new(false, vec![9, 8, 7]);
             signer.verify_handler = handler;
 
-            let err =
-                sign_with_pin_helper(&mut signer, KeyCrt::Auth, b"digest", Some(1234), &provider)
-                    .unwrap_err();
+            let err = sign_with_pin_helper(&mut signer, KeyCrt::Auth, b"digest", 1234, &provider)
+                .unwrap_err();
 
             assert!(matches!(err, crate::Error::Other(_)));
             assert_eq!(provider.pinentry().prompts(), 0);
             assert_eq!(signer.verified_refs, vec![PW1_OTHER]);
-            assert!(provider.cached_pin(Applet::OpenPgp, Some(1234)).is_none());
+            assert!(provider.cached_pin(Applet::OpenPgp, 1234).is_none());
         }
     }
 
@@ -1170,8 +1180,8 @@ mod tests {
         ]));
         let mut signer = MockOps::new(false, vec![4, 5, 6]);
 
-        let res = sign_with_pin_helper(&mut signer, KeyCrt::Auth, b"digest", Some(1234), &provider)
-            .unwrap();
+        let res =
+            sign_with_pin_helper(&mut signer, KeyCrt::Auth, b"digest", 1234, &provider).unwrap();
 
         assert_eq!(res, Some(vec![4, 5, 6]));
         assert_eq!(
@@ -1440,7 +1450,7 @@ mod tests {
             fingerprint_dec: [0x22; 20],
             fingerprint_aut: [0x33; 20],
             serial: Some(0x0102_0304),
-            full_serial: Some(0x0102_0304),
+            full_serial: 0x0102_0304,
         };
 
         let mut session = MockSlotSession::new(true, vec![]);
@@ -1471,7 +1481,7 @@ mod tests {
         assert_eq!(keys[0].fingerprint, [0x11; 20]);
         assert_eq!(keys[0].aid, aid);
         assert_eq!(keys[0].serial, Some(0x0102_0304));
-        assert_eq!(keys[0].full_serial, Some(0x0102_0304));
+        assert_eq!(keys[0].full_serial, 0x0102_0304);
         assert_eq!(
             keys[0].attrs,
             AlgorithmAttributes::Ecc {
@@ -1505,7 +1515,7 @@ mod tests {
         let mismatch = sign_raw_in_session(
             &mut ops,
             KeyCrt::Auth,
-            Some(88),
+            88,
             Some(77),
             b"challenge",
             &provider,
@@ -1526,7 +1536,7 @@ mod tests {
         let stale = sign_raw_in_session(
             &mut stale_ops,
             KeyCrt::Auth,
-            Some(77),
+            77,
             Some(77),
             b"challenge",
             &provider,
@@ -1542,7 +1552,7 @@ mod tests {
         let cancelled = sign_raw_in_session(
             &mut cancel_ops,
             KeyCrt::Auth,
-            Some(77),
+            77,
             Some(77),
             b"challenge",
             &cancel_provider,
@@ -1565,7 +1575,7 @@ mod tests {
 
         let outcome = decrypt_rsa_in_session(
             &mut ops,
-            Some(42),
+            42,
             Some(42),
             b"rsa-cryptogram",
             &provider,
@@ -1599,8 +1609,7 @@ mod tests {
         let mut ops = MockOps::new(true, b"plain".to_vec());
 
         assert_eq!(
-            decrypt_rsa_in_session(&mut ops, Some(99), Some(42), b"ct", &provider, None, None)
-                .unwrap(),
+            decrypt_rsa_in_session(&mut ops, 99, Some(42), b"ct", &provider, None, None).unwrap(),
             CardOperationOutcome::NotFound
         );
         assert_eq!(ops.rsa_decrypts, 0);
@@ -1612,16 +1621,8 @@ mod tests {
             sw2: 0x88,
         });
         assert_eq!(
-            decrypt_rsa_in_session(
-                &mut stale_ops,
-                Some(42),
-                Some(42),
-                b"ct",
-                &provider,
-                None,
-                None,
-            )
-            .unwrap(),
+            decrypt_rsa_in_session(&mut stale_ops, 42, Some(42), b"ct", &provider, None, None)
+                .unwrap(),
             CardOperationOutcome::NotFound
         );
 
@@ -1630,7 +1631,7 @@ mod tests {
         assert_eq!(
             decrypt_rsa_in_session(
                 &mut cancel_ops,
-                Some(42),
+                42,
                 Some(42),
                 b"ct",
                 &cancel_provider,
@@ -1653,7 +1654,7 @@ mod tests {
 
         let outcome = decrypt_ecdh_in_session(
             &mut ops,
-            Some(77),
+            77,
             Some(77),
             &[0x40; 33],
             &provider,
@@ -1681,7 +1682,7 @@ mod tests {
         let mut ops2 = MockOps::new(false, vec![0x66; 32]);
         let outcome2 = decrypt_ecdh_in_session(
             &mut ops2,
-            Some(77),
+            77,
             Some(77),
             &[0x41; 33],
             &provider,

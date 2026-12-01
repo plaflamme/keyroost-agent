@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex, mpsc};
 
 use keyroost_piv::{KeyAlg, PinPolicy, PublicKey, Slot};
-use keyroost_transport::{PivSession, PivSessionState, TransportError};
+use keyroost_transport::{PivSession, PivSessionState, PivStatus, TransportError};
 use tokio::sync::oneshot;
 
 use crate::{
@@ -10,12 +10,66 @@ use crate::{
     pinentry::{Applet, PinProvider, PinRequest, PinVerifyResult, PinentryEnv},
 };
 
+/// Standard 25-byte static placeholder FASC-N written by `yubico-piv-tool` and
+/// `keyroost-piv` when initializing a CHUID without a real federal FASC-N.
+const CHUID_FILLER_FASC_N: [u8; 25] = [
+    0xD4, 0xE7, 0x39, 0xDA, 0x73, 0x9C, 0xED, 0x39, 0xCE, 0x73, 0x9D, 0x83, 0x68, 0x58, 0x21, 0x08,
+    0x42, 0x10, 0x84, 0x21, 0xC8, 0x42, 0x10, 0xC3, 0xEB,
+];
+
+fn derive_fallback_serial(domain: &[u8], data: &[u8]) -> u128 {
+    use sha2::Digest;
+
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(domain);
+    hasher.update(data);
+    let digest = hasher.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    u128::from_be_bytes(bytes)
+}
+
+fn resolve_piv_serial(status: &PivStatus) -> Result<u128, crate::Error> {
+    if let Some(serial) = status.serial {
+        return Ok(serial);
+    }
+
+    if let Some(chuid) = &status.chuid {
+        if chuid.guid.iter().any(|&b| b != 0) {
+            let serial = match <[u8; 16]>::try_from(chuid.guid.as_slice()) {
+                Ok(bytes) => u128::from_be_bytes(bytes),
+                Err(_) => derive_fallback_serial(b"smithd:piv:chuid-guid:", &chuid.guid),
+            };
+            tracing::debug!(
+                serial,
+                guid_len = chuid.guid.len(),
+                "resolved PIV card serial from CHUID GUID fallback"
+            );
+            return Ok(serial);
+        }
+
+        if chuid.fasc_n.iter().any(|&b| b != 0) && chuid.fasc_n.as_slice() != CHUID_FILLER_FASC_N {
+            let serial = derive_fallback_serial(b"smithd:piv:chuid-fascn:", &chuid.fasc_n);
+            tracing::debug!(
+                serial,
+                fasc_n_len = chuid.fasc_n.len(),
+                "resolved PIV card serial from CHUID FASC-N fallback"
+            );
+            return Ok(serial);
+        }
+    }
+
+    Err(crate::Error::Other(
+        "PIV card did not report a serial number or usable CHUID".into(),
+    ))
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct PivKeyInfo {
     pub(crate) slot: Slot,
     pub(crate) key_alg: KeyAlg,
     pub(crate) public_key: PublicKey,
-    pub(crate) serial: Option<u128>,
+    pub(crate) serial: u128,
 }
 
 #[derive(Clone)]
@@ -376,7 +430,7 @@ impl PivCard {
             None => default_slots(),
         };
         PivSession::with_transaction(reader, |session| {
-            let serial = session.status().ok().and_then(|status| status.serial);
+            let serial = resolve_piv_serial(&session.status()?)?;
             list_keys_in_session(&slots, session, serial)
         })
     }
@@ -413,7 +467,7 @@ impl PivCard {
                         let serial = if refresh {
                             PivSlotSession::refresh(session)?
                         } else {
-                            session.status().ok().and_then(|status| status.serial)
+                            resolve_piv_serial(&session.status()?)?
                         };
                         list_keys_in_session(&slots, session, serial)
                     })
@@ -459,7 +513,7 @@ impl PivCard {
                 let prompt_env = prompt_env.cloned();
                 tokio::task::spawn_blocking(move || {
                     with_piv_transaction(&reader, &session_state, |session| {
-                        let serial = session.status().ok().and_then(|status| status.serial);
+                        let serial = resolve_piv_serial(&session.status()?)?;
                         sign_raw_in_session(
                             session,
                             slot,
@@ -517,8 +571,7 @@ impl PivCard {
                             let exit = with_piv_transaction(&reader, &session_state, |session| {
                                 // Read serial ONCE when the persistent session opens: on Token2 cards,
                                 // `status()` performs a cross-applet OTP read which resets PIV PIN state.
-                                let mut serial =
-                                    session.status().ok().and_then(|status| status.serial);
+                                let mut serial = resolve_piv_serial(&session.status()?)?;
                                 let (first_req, first_reply) = pending
                                     .take()
                                     .expect("pending request present when entering transaction");
@@ -576,7 +629,7 @@ impl PivCard {
 fn list_keys_in_session(
     slots: &[Slot],
     session: &mut impl PivSlotSession,
-    serial: Option<u128>,
+    serial: u128,
 ) -> Result<Vec<PivKeyInfo>, crate::Error> {
     let mut keys = Vec::new();
     for &slot in slots {
@@ -595,7 +648,7 @@ fn list_keys_in_session(
 fn read_slot_key(
     session: &mut impl PivSlotSession,
     slot: Slot,
-    serial: Option<u128>,
+    serial: u128,
 ) -> Result<Option<PivKeyInfo>, crate::Error> {
     let Some(cert) = session.read_certificate(slot)? else {
         return Ok(None);
@@ -636,7 +689,7 @@ fn sign_raw_in_session(
     session: &mut impl PivSlotSession,
     slot: Slot,
     key_alg: KeyAlg,
-    current_serial: Option<u128>,
+    current_serial: u128,
     expected_serial: Option<u128>,
     prepared: &[u8],
     pin_provider: &dyn PinProvider,
@@ -644,11 +697,11 @@ fn sign_raw_in_session(
     prompt_env: Option<&PinentryEnv>,
 ) -> Result<CardOperationOutcome<Vec<u8>>, crate::Error> {
     if let Some(expected) = expected_serial
-        && current_serial != Some(expected)
+        && current_serial != expected
     {
         tracing::debug!(
             expected_serial = expected,
-            ?current_serial,
+            current_serial,
             "PIV card serial changed"
         );
         return Ok(CardOperationOutcome::NotFound);
@@ -688,7 +741,7 @@ trait PivSigner {
 }
 
 trait PivSlotSession: PivSigner {
-    fn refresh(&mut self) -> Result<Option<u128>, TransportError>;
+    fn refresh(&mut self) -> Result<u128, crate::Error>;
     fn read_certificate(&mut self, slot: Slot) -> Result<Option<Vec<u8>>, TransportError>;
     fn slot_policy(&mut self, slot: Slot) -> Option<(PinPolicy, keyroost_piv::TouchPolicy)>;
 }
@@ -709,9 +762,10 @@ impl PivSigner for PivSession<'_> {
 }
 
 impl PivSlotSession for PivSession<'_> {
-    fn refresh(&mut self) -> Result<Option<u128>, TransportError> {
+    fn refresh(&mut self) -> Result<u128, crate::Error> {
         Self::refresh(self)?;
-        Ok(self.status().ok().and_then(|status| status.serial))
+        let status = self.status()?;
+        resolve_piv_serial(&status)
     }
 
     fn read_certificate(&mut self, slot: Slot) -> Result<Option<Vec<u8>>, TransportError> {
@@ -747,7 +801,7 @@ fn sign_with_policy(
     alg: KeyAlg,
     prepared: &[u8],
     pin_policy: Option<PinPolicy>,
-    serial: Option<u128>,
+    serial: u128,
     pin_provider: &dyn PinProvider,
     prompt_desc: Option<&str>,
     prompt_env: Option<&PinentryEnv>,
@@ -755,12 +809,11 @@ fn sign_with_policy(
     match pin_policy {
         Some(PinPolicy::Never) => Ok(Some(signer.sign(slot, alg, prepared)?)),
         Some(PinPolicy::Always) => {
-            let default_desc = prompt_desc.is_none().then(|| match serial {
-                Some(serial) => format!(
+            let default_desc = prompt_desc.is_none().then(|| {
+                format!(
                     "Please unlock PIV slot {:02x} on card {serial}",
                     slot.key_ref()
-                ),
-                None => format!("Please unlock PIV slot {:02x}", slot.key_ref()),
+                )
             });
             if !pin_provider.verify_pin(
                 PinRequest {
@@ -959,7 +1012,7 @@ mod tests {
         fn prompt_pin(
             &self,
             _applet: Applet,
-            _serial: Option<u128>,
+            _serial: u128,
             options: PinPromptOptions<'_>,
         ) -> Result<Option<SecretBox<str>>, crate::Error> {
             self.calls.lock().unwrap().push((
@@ -1051,7 +1104,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Never),
-            Some(1234),
+            1234,
             &provider,
             None,
             None,
@@ -1069,7 +1122,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Never),
-            Some(1234),
+            1234,
             &provider,
             None,
             None,
@@ -1092,7 +1145,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Always),
-            Some(1234),
+            1234,
             &provider,
             None,
             None,
@@ -1108,26 +1161,14 @@ mod tests {
         assert_eq!(signer.verifies, 1);
         assert_eq!(signer.signs, 1);
 
-        // Without serial, omit the card suffix; explicit prompt_desc still takes precedence.
+        // Explicit prompt_desc still takes precedence over default description.
         sign_with_policy(
             &mut signer,
             Slot::Signature,
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Always),
-            None,
-            &provider,
-            None,
-            None,
-        )
-        .unwrap();
-        sign_with_policy(
-            &mut signer,
-            Slot::Signature,
-            KeyAlg::EccP256,
-            b"msg",
-            Some(PinPolicy::Always),
-            Some(1234),
+            1234,
             &provider,
             Some("Custom prompt"),
             None,
@@ -1137,7 +1178,6 @@ mod tests {
             provider.pinentry().descriptions(),
             vec![
                 Some("Please unlock PIV slot 9c on card 1234".to_owned()),
-                Some("Please unlock PIV slot 9c".to_owned()),
                 Some("Custom prompt".to_owned()),
             ]
         );
@@ -1154,7 +1194,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Always),
-            Some(1234),
+            1234,
             &provider,
             None,
             None,
@@ -1177,7 +1217,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Once),
-            Some(1234),
+            1234,
             &provider,
             None,
             None,
@@ -1201,7 +1241,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Once),
-            Some(1234),
+            1234,
             &provider,
             None,
             None,
@@ -1225,7 +1265,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Once),
-            Some(1234),
+            1234,
             &provider,
             None,
             None,
@@ -1249,7 +1289,7 @@ mod tests {
                 KeyAlg::EccP256,
                 b"msg",
                 policy,
-                Some(1234),
+                1234,
                 &provider,
                 None,
                 None,
@@ -1268,7 +1308,7 @@ mod tests {
                 KeyAlg::EccP256,
                 b"msg",
                 policy,
-                Some(1234),
+                1234,
                 &provider_cached,
                 None,
                 None,
@@ -1293,7 +1333,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Once),
-            Some(1234),
+            1234,
             &provider,
             None,
             None,
@@ -1320,7 +1360,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Once),
-            Some(1234),
+            1234,
             &provider,
             None,
             None,
@@ -1332,12 +1372,12 @@ mod tests {
         assert_eq!(signer1.verifies, 1);
         assert_eq!(
             provider
-                .cached_pin(Applet::Piv, Some(1234))
+                .cached_pin(Applet::Piv, 1234)
                 .as_ref()
                 .map(ExposeSecret::expose_secret),
             Some("123456")
         );
-        let expires_before = provider.expires_at(Applet::Piv, Some(1234)).unwrap();
+        let expires_before = provider.expires_at(Applet::Piv, 1234).unwrap();
 
         std::thread::sleep(Duration::from_millis(2));
 
@@ -1348,7 +1388,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Once),
-            Some(1234),
+            1234,
             &provider,
             None,
             None,
@@ -1359,7 +1399,7 @@ mod tests {
         assert_eq!(provider.pinentry().prompts(), 1);
         assert_eq!(signer2.verifies, 1);
         assert_eq!(signer2.verified_pins, vec![b"123456".to_vec()]);
-        let expires_after = provider.expires_at(Applet::Piv, Some(1234)).unwrap();
+        let expires_after = provider.expires_at(Applet::Piv, 1234).unwrap();
         assert!(expires_after > expires_before);
     }
 
@@ -1378,7 +1418,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Once),
-            Some(1234),
+            1234,
             &provider,
             None,
             None,
@@ -1388,7 +1428,7 @@ mod tests {
         assert!(matches!(err, crate::Error::Other(_)));
         assert_eq!(provider.pinentry().prompts(), 1);
         assert_eq!(signer.verifies, 1);
-        assert!(provider.cached_pin(Applet::Piv, Some(1234)).is_none());
+        assert!(provider.cached_pin(Applet::Piv, 1234).is_none());
     }
 
     #[tokio::test]
@@ -1418,7 +1458,7 @@ mod tests {
                 Duration::from_secs(60),
                 None,
             );
-            provider.seed_pin(Applet::Piv, Some(1234), secret("stale1"));
+            provider.seed_pin(Applet::Piv, 1234, secret("stale1"));
 
             let mut signer = MockSigner::new(false, vec![9, 8, 7]);
             signer.verify_handler = handler;
@@ -1429,7 +1469,7 @@ mod tests {
                 KeyAlg::EccP256,
                 b"msg",
                 Some(PinPolicy::Once),
-                Some(1234),
+                1234,
                 &provider,
                 None,
                 None,
@@ -1445,7 +1485,7 @@ mod tests {
             );
             assert_eq!(
                 provider
-                    .cached_pin(Applet::Piv, Some(1234))
+                    .cached_pin(Applet::Piv, 1234)
                     .as_ref()
                     .map(ExposeSecret::expose_secret),
                 Some("123456")
@@ -1457,7 +1497,7 @@ mod tests {
     async fn wrong_cached_pin_with_cancelled_reprompt_evicts_and_returns_none() {
         let (provider, _sweeper) =
             MemoryCachedPinProvider::new(MockPinentry::new(None), Duration::from_secs(60), None);
-        provider.seed_pin(Applet::Piv, Some(1234), secret("stale1"));
+        provider.seed_pin(Applet::Piv, 1234, secret("stale1"));
 
         let mut signer = MockSigner::new(false, vec![9, 8, 7]);
 
@@ -1467,7 +1507,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Once),
-            Some(1234),
+            1234,
             &provider,
             None,
             None,
@@ -1477,7 +1517,7 @@ mod tests {
         assert_eq!(res, None);
         assert_eq!(provider.pinentry().prompts(), 1);
         assert_eq!(signer.verifies, 1);
-        assert!(provider.cached_pin(Applet::Piv, Some(1234)).is_none());
+        assert!(provider.cached_pin(Applet::Piv, 1234).is_none());
     }
 
     #[tokio::test]
@@ -1502,7 +1542,7 @@ mod tests {
                 Duration::from_secs(60),
                 None,
             );
-            provider.seed_pin(Applet::Piv, Some(1234), secret("123456"));
+            provider.seed_pin(Applet::Piv, 1234, secret("123456"));
 
             let mut signer = MockSigner::new(false, vec![9, 8, 7]);
             signer.verify_handler = handler;
@@ -1513,7 +1553,7 @@ mod tests {
                 KeyAlg::EccP256,
                 b"msg",
                 Some(PinPolicy::Once),
-                Some(1234),
+                1234,
                 &provider,
                 None,
                 None,
@@ -1523,7 +1563,7 @@ mod tests {
             assert!(matches!(err, crate::Error::Other(_)));
             assert_eq!(provider.pinentry().prompts(), 0);
             assert_eq!(signer.verifies, 1);
-            assert!(provider.cached_pin(Applet::Piv, Some(1234)).is_none());
+            assert!(provider.cached_pin(Applet::Piv, 1234).is_none());
         }
     }
 
@@ -1543,7 +1583,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Always),
-            Some(1234),
+            1234,
             &empty_provider,
             None,
             None,
@@ -1553,7 +1593,7 @@ mod tests {
         assert_eq!(res, Some(vec![1, 2, 3]));
         assert_eq!(empty_provider.pinentry().prompts(), 1);
         assert_eq!(signer.verifies, 1);
-        assert!(empty_provider.cached_pin(Applet::Piv, Some(1234)).is_none());
+        assert!(empty_provider.cached_pin(Applet::Piv, 1234).is_none());
 
         // Even when a PIN is already cached, Always prompts and uses the prompted PIN.
         let (populated_provider, _populated_sweeper) = MemoryCachedPinProvider::new(
@@ -1561,7 +1601,7 @@ mod tests {
             Duration::from_secs(60),
             None,
         );
-        populated_provider.seed_pin(Applet::Piv, Some(1234), secret("cached"));
+        populated_provider.seed_pin(Applet::Piv, 1234, secret("cached"));
         let mut signer2 = MockSigner::new(false, vec![4, 5, 6]);
 
         let res2 = sign_with_policy(
@@ -1570,7 +1610,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Always),
-            Some(1234),
+            1234,
             &populated_provider,
             None,
             None,
@@ -1582,7 +1622,7 @@ mod tests {
         assert_eq!(signer2.verified_pins, vec![b"123456".to_vec()]);
         assert_eq!(
             populated_provider
-                .cached_pin(Applet::Piv, Some(1234))
+                .cached_pin(Applet::Piv, 1234)
                 .as_ref()
                 .map(ExposeSecret::expose_secret),
             Some("cached")
@@ -1603,7 +1643,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Once),
-            Some(1234),
+            1234,
             &provider,
             None,
             None,
@@ -1632,7 +1672,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Once),
-            Some(1234),
+            1234,
             &provider2,
             None,
             None,
@@ -1660,7 +1700,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Always),
-            Some(1234),
+            1234,
             &provider,
             None,
             None,
@@ -1885,7 +1925,7 @@ mod tests {
         signer: MockSigner,
         refreshes: usize,
         cert_reads: usize,
-        refreshed_serial: Option<u128>,
+        refreshed_serial: u128,
         policy: Option<(PinPolicy, keyroost_piv::TouchPolicy)>,
     }
 
@@ -1895,7 +1935,7 @@ mod tests {
                 signer: MockSigner::new(verified, sign_result),
                 refreshes: 0,
                 cert_reads: 0,
-                refreshed_serial: Some(42),
+                refreshed_serial: 42,
                 policy: Some((PinPolicy::Once, keyroost_piv::TouchPolicy::Never)),
             }
         }
@@ -1917,7 +1957,7 @@ mod tests {
     }
 
     impl PivSlotSession for MockSlotSession {
-        fn refresh(&mut self) -> Result<Option<u128>, TransportError> {
+        fn refresh(&mut self) -> Result<u128, crate::Error> {
             self.refreshes += 1;
             Ok(self.refreshed_serial)
         }
@@ -1941,7 +1981,7 @@ mod tests {
             &mut session,
             Slot::Authentication,
             KeyAlg::Ed25519,
-            Some(42),
+            42,
             Some(42),
             b"challenge",
             &provider,
@@ -1965,7 +2005,7 @@ mod tests {
             &mut session,
             Slot::Authentication,
             KeyAlg::Ed25519,
-            Some(99),
+            99,
             Some(42),
             b"challenge",
             &provider,
@@ -1993,7 +2033,7 @@ mod tests {
             &mut stale_session,
             Slot::Authentication,
             KeyAlg::Ed25519,
-            Some(42),
+            42,
             Some(42),
             b"challenge",
             &provider,
@@ -2009,7 +2049,7 @@ mod tests {
             &mut cancel_session,
             Slot::Authentication,
             KeyAlg::Ed25519,
-            Some(42),
+            42,
             Some(42),
             b"challenge",
             &cancel_provider,
@@ -2019,5 +2059,100 @@ mod tests {
         .unwrap();
         assert_eq!(cancel_outcome, CardOperationOutcome::UserCancelled);
         assert_eq!(cancel_provider.pinentry().prompts(), 1);
+    }
+
+    fn make_chuid(guid: Vec<u8>, fasc_n: Vec<u8>) -> keyroost_piv::Chuid {
+        keyroost_piv::Chuid {
+            fasc_n,
+            guid,
+            expiration: Vec::new(),
+            signature: Vec::new(),
+            lrc: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn resolve_piv_serial_prefers_status_serial_over_chuid() {
+        let mut status = super::PivStatus::default();
+        status.serial = Some(0xDEAD_BEEF);
+        status.chuid = Some(make_chuid(vec![0x11; 16], vec![0x22; 25]));
+
+        assert_eq!(super::resolve_piv_serial(&status).unwrap(), 0xDEAD_BEEF);
+    }
+
+    #[test]
+    fn resolve_piv_serial_uses_16_byte_chuid_guid_directly() {
+        let guid: [u8; 16] = [
+            0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, 0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54,
+            0x32, 0x10,
+        ];
+        let mut status = super::PivStatus::default();
+        status.chuid = Some(make_chuid(
+            guid.to_vec(),
+            super::CHUID_FILLER_FASC_N.to_vec(),
+        ));
+
+        assert_eq!(
+            super::resolve_piv_serial(&status).unwrap(),
+            u128::from_be_bytes(guid)
+        );
+    }
+
+    #[test]
+    fn resolve_piv_serial_hashes_non_16_byte_chuid_guid_deterministically() {
+        let guid = vec![0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x01, 0x02];
+        let mut status = super::PivStatus::default();
+        status.chuid = Some(make_chuid(guid.clone(), Vec::new()));
+
+        let first = super::resolve_piv_serial(&status).unwrap();
+        let second = super::resolve_piv_serial(&status).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(
+            first,
+            super::derive_fallback_serial(b"smithd:piv:chuid-guid:", &guid)
+        );
+    }
+
+    #[test]
+    fn resolve_piv_serial_falls_through_all_zero_guid_to_non_filler_fasc_n() {
+        let fasc_n = vec![0x99; 25];
+        let mut status = super::PivStatus::default();
+        status.chuid = Some(make_chuid(vec![0u8; 16], fasc_n.clone()));
+
+        let serial = super::resolve_piv_serial(&status).unwrap();
+        assert_eq!(
+            serial,
+            super::derive_fallback_serial(b"smithd:piv:chuid-fascn:", &fasc_n)
+        );
+
+        // Empty GUID also falls through to non-filler FASC-N.
+        status.chuid = Some(make_chuid(Vec::new(), fasc_n));
+        assert_eq!(super::resolve_piv_serial(&status).unwrap(), serial);
+    }
+
+    #[test]
+    fn resolve_piv_serial_rejects_static_filler_and_empty_fasc_n() {
+        let mut status = super::PivStatus::default();
+        status.chuid = Some(make_chuid(
+            vec![0u8; 16],
+            super::CHUID_FILLER_FASC_N.to_vec(),
+        ));
+        assert!(super::resolve_piv_serial(&status).is_err());
+
+        status.chuid = Some(make_chuid(Vec::new(), vec![0u8; 25]));
+        assert!(super::resolve_piv_serial(&status).is_err());
+
+        status.chuid = Some(make_chuid(Vec::new(), Vec::new()));
+        assert!(super::resolve_piv_serial(&status).is_err());
+    }
+
+    #[test]
+    fn resolve_piv_serial_errors_when_no_serial_and_no_chuid() {
+        let status = super::PivStatus::default();
+        let err = super::resolve_piv_serial(&status).unwrap_err();
+        assert!(
+            err.to_string().contains("serial number or usable CHUID"),
+            "unexpected error: {err}"
+        );
     }
 }

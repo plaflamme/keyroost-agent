@@ -24,7 +24,7 @@ struct GpgCachedKey {
     slot: KeyCrt,
     attrs: AlgorithmAttributes,
     aid: Vec<u8>,
-    serial: Option<u128>,
+    serial: u128,
 }
 
 type GpgKeyCache = Cache<Keygrip, GpgCachedKey>;
