@@ -12,10 +12,12 @@
 let
   nixosModule = sftcrd.nixosModules.sftcrd;
   mockPinentry = import ./mock-pinentry.nix { inherit pkgs; };
-  tests = import ./tests.nix pkgs.lib;
+  tests = builtins.filter (pkgs.lib.meta.availableOn pkgs.stdenv.hostPlatform) (
+    import ./tests.nix pkgs.lib
+  );
 
   mkCheck =
-    { name, path }:
+    { name, path, ... }:
     {
       inherit name;
       value = pkgs.testers.runNixOSTest {
