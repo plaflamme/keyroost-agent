@@ -10,9 +10,11 @@ name = "smithd"
 path = "src/main.rs"
 
 [dependencies]
+aes-gcm = { version = "0.10", features = ["zeroize"] }
 clap = { version = "4", features = ["derive"] }
 clap-verbosity-flag = { version = "3", features = ["tracing"] }
 ecdsa = "0.16"
+getrandom = "0.2"
 keyroost-openpgp = { version = "0.14.0" }
 keyroost-piv = { version = "0.14.0" }
 keyroost-transport = { version = "0.14.0" }
@@ -34,6 +36,9 @@ tokio = { version = "1", default-features = false, features = [
 tracing = "0.1"
 tracing-subscriber = "0.3"
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libsystemd = "0.7"
