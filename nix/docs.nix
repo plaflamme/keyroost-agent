@@ -32,8 +32,9 @@ pkgs.stdenv.mkDerivation {
   '';
 
   installPhase = ''
-    mkdir -p $out
+    mkdir -p $out $out/docs
     cp -r dist/* $out/
+    cp ./docs/logo.svg $out/docs/logo.svg
     cp -r ${rustdoc}/share/doc $out/rustdoc
   '';
 }

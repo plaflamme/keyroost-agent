@@ -1,7 +1,14 @@
-# smith-agent
+<h1 align="center"> smith-agent </h1>
 
-[![check](https://github.com/plaflamme/smith-agent/actions/workflows/check.yaml/badge.svg)](https://github.com/plaflamme/smith-agent/actions/workflows/check.yaml)
-[![rustdoc](https://img.shields.io/badge/docs-rustdoc-blue)](https://plaflamme.github.io/smith-agent/rustdoc/index.html)
+
+<p align="center">
+  <img src="docs/logo.svg" alt="smith-agent logo" width="220" />
+</p>
+
+<p align="center">
+  <a href="https://github.com/plaflamme/smith-agent/actions/workflows/check.yaml"><img src="https://github.com/plaflamme/smith-agent/actions/workflows/check.yaml/badge.svg" alt="check" /></a>
+  <a href="https://plaflamme.github.io/smith-agent/rustdoc/index.html"><img src="https://img.shields.io/badge/docs-rustdoc-blue" alt="rustdoc" /></a>
+</p>
 
 `smith-agent` (shipping the `smithd` daemon) is a pure-Rust SSH (`ssh-agent`) and GPG (`gpg-agent`) agent backed by smart-card PIV and OpenPGP identities using [keyroost](https://github.com/framefilter/keyroost) APIs. It can run as a socket-activated Home Manager service (`systemd` on Linux, `launchd` on macOS) or as a standalone binary, serving SSH, GPG, or both protocols concurrently.
 
