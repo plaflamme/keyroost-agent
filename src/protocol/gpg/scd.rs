@@ -657,7 +657,7 @@ mod tests {
             fingerprint: [0x11; 20],
             aid: yubico_aid(),
             serial: Some(0x1234_5678),
-            full_serial: Some(0x1234_5678),
+            full_serial: 0x1234_5678,
         };
         (info, kg)
     }
@@ -679,7 +679,7 @@ mod tests {
             fingerprint: [0x22; 20],
             aid: yubico_aid(),
             serial: Some(0x1234_5678),
-            full_serial: Some(0x1234_5678),
+            full_serial: 0x1234_5678,
         };
         (info, kg)
     }
@@ -701,7 +701,7 @@ mod tests {
             fingerprint: [0x33; 20],
             aid: yubico_aid(),
             serial: Some(0x1234_5678),
-            full_serial: Some(0x1234_5678),
+            full_serial: 0x1234_5678,
         };
         (info, kg)
     }
@@ -723,7 +723,7 @@ mod tests {
             fingerprint: [0x44; 20],
             aid: yubico_aid(),
             serial: Some(0x1234_5678),
-            full_serial: Some(0x1234_5678),
+            full_serial: 0x1234_5678,
         };
         (info, kg)
     }
@@ -911,7 +911,7 @@ mod tests {
             tries_pw3: 3,
             signature_count: Some(42),
             serial: Some(0x1234_5678),
-            full_serial: Some(0x1234_5678),
+            full_serial: 0x1234_5678,
         }
     }
 

@@ -484,14 +484,10 @@ mod tests {
         let (pin_provider, _sweeper) =
             MemoryCachedPinProvider::new(SystemPinentry::default(), Duration::from_secs(60), None);
         let pin_provider = Arc::new(pin_provider);
-        pin_provider.seed_pin(
-            Applet::Piv,
-            Some(1),
-            SecretBox::from(Box::<str>::from("123456")),
-        );
+        pin_provider.seed_pin(Applet::Piv, 1, SecretBox::from(Box::<str>::from("123456")));
         pin_provider.seed_pin(
             Applet::OpenPgp,
-            Some(2),
+            2,
             SecretBox::from(Box::<str>::from("654321")),
         );
 
@@ -521,8 +517,8 @@ mod tests {
 
         agent.remove_all_identities().await.unwrap();
 
-        assert!(pin_provider.cached_pin(Applet::Piv, Some(1)).is_none());
-        assert!(pin_provider.cached_pin(Applet::OpenPgp, Some(2)).is_none());
+        assert!(pin_provider.cached_pin(Applet::Piv, 1).is_none());
+        assert!(pin_provider.cached_pin(Applet::OpenPgp, 2).is_none());
         assert_eq!(first.disconnect_count(), 1);
         assert_eq!(second.disconnect_count(), 1);
         assert_eq!(first.clear_cache_count(), 1);
@@ -538,11 +534,7 @@ mod tests {
         let (pin_provider, _sweeper) =
             MemoryCachedPinProvider::new(SystemPinentry::default(), Duration::from_secs(60), None);
         let pin_provider = Arc::new(pin_provider);
-        pin_provider.seed_pin(
-            Applet::Piv,
-            Some(1),
-            SecretBox::from(Box::<str>::from("123456")),
-        );
+        pin_provider.seed_pin(Applet::Piv, 1, SecretBox::from(Box::<str>::from("123456")));
 
         let calls = Arc::new(Mutex::new(Vec::new()));
         let cred_a = test_credential(0x24);
@@ -567,7 +559,7 @@ mod tests {
 
         agent.lock("passphrase".to_owned()).await.unwrap();
 
-        assert!(pin_provider.cached_pin(Applet::Piv, Some(1)).is_none());
+        assert!(pin_provider.cached_pin(Applet::Piv, 1).is_none());
         assert_eq!(first.disconnect_count(), 1);
         assert_eq!(second.disconnect_count(), 1);
         assert_eq!(first.clear_cache_count(), 1);

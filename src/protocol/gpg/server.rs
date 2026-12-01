@@ -771,7 +771,7 @@ async fn execute_sign<C: GpgCardBackend>(
     prompt_env: Option<&PinentryEnv>,
 ) -> Result<(AlgorithmAttributes, CardOperationOutcome<Vec<u8>>), (u32, String)> {
     let prepared = prepare_sign_input(cached.attrs, hash_algo, digest)?;
-    let expected_serial = if from_cache { cached.serial } else { None };
+    let expected_serial = from_cache.then_some(cached.serial);
 
     let first_attempt = card
         .sign_raw(
@@ -999,7 +999,7 @@ async fn execute_decrypt<C: GpgCardBackend>(
     prompt_desc: Option<&str>,
     prompt_env: Option<&PinentryEnv>,
 ) -> Result<(AlgorithmAttributes, CardOperationOutcome<Vec<u8>>), (u32, String)> {
-    let expected_serial = if from_cache { cached.serial } else { None };
+    let expected_serial = from_cache.then_some(cached.serial);
     let first_attempt = run_decrypt_op(
         card,
         cached.attrs,
@@ -1430,6 +1430,7 @@ mod tests {
         {
             let st = self.state.lock().unwrap();
             let aid = st.keys.first().map_or_else(test_aid, |k| k.aid.clone());
+            let full_serial = st.keys.first().map_or(1, |k| k.full_serial);
             let mut status = OpenPgpCardStatus {
                 reader: "Mock Reader 00 00".to_owned(),
                 aid,
@@ -1443,8 +1444,8 @@ mod tests {
                 tries_rc: 0,
                 tries_pw3: 3,
                 signature_count: Some(0),
-                serial: None,
-                full_serial: None,
+                serial: u32::try_from(full_serial).ok(),
+                full_serial,
             };
             for key in &st.keys {
                 match key.slot {
@@ -1566,7 +1567,7 @@ mod tests {
             fingerprint: [0x11; 20],
             aid: test_aid(),
             serial: Some(u32::try_from(serial).unwrap_or(0)),
-            full_serial: Some(serial),
+            full_serial: serial,
         };
         (info, kg)
     }
@@ -1588,7 +1589,7 @@ mod tests {
             fingerprint: [0x22; 20],
             aid: test_aid(),
             serial: Some(u32::try_from(serial).unwrap_or(0)),
-            full_serial: Some(serial),
+            full_serial: serial,
         };
         (info, kg)
     }
@@ -1610,7 +1611,7 @@ mod tests {
             fingerprint: [0x33; 20],
             aid: test_aid(),
             serial: Some(u32::try_from(serial).unwrap_or(0)),
-            full_serial: Some(serial),
+            full_serial: serial,
         };
         (info, kg)
     }
@@ -1632,7 +1633,7 @@ mod tests {
             fingerprint: [0x44; 20],
             aid: test_aid(),
             serial: Some(u32::try_from(serial).unwrap_or(0)),
-            full_serial: Some(serial),
+            full_serial: serial,
         };
         (info, kg)
     }
@@ -2153,7 +2154,7 @@ mod tests {
 
         pin_provider.seed_pin(
             Applet::OpenPgp,
-            Some(1),
+            1,
             SecretBox::from(Box::<str>::from("123456")),
         );
 
@@ -2176,21 +2177,21 @@ mod tests {
             client.command("CLEAR_PASSPHRASE --mode=normal foo").await.2,
             "OK"
         );
-        assert!(pin_provider.cached_pin(Applet::OpenPgp, Some(1)).is_none());
+        assert!(pin_provider.cached_pin(Applet::OpenPgp, 1).is_none());
         assert!(key_cache.get(&sig_kg).is_none());
         assert_eq!(card.disconnect_calls(), 1);
 
         // Re-populate and test RELOADAGENT
         pin_provider.seed_pin(
             Applet::OpenPgp,
-            Some(1),
+            1,
             SecretBox::from(Box::<str>::from("654321")),
         );
         assert_eq!(client.command(&format!("HAVEKEY {sig_kg}")).await.2, "OK");
         assert!(key_cache.get(&sig_kg).is_some());
 
         assert_eq!(client.command("RELOADAGENT").await.2, "OK");
-        assert!(pin_provider.cached_pin(Applet::OpenPgp, Some(1)).is_none());
+        assert!(pin_provider.cached_pin(Applet::OpenPgp, 1).is_none());
         assert!(key_cache.get(&sig_kg).is_none());
         assert_eq!(card.disconnect_calls(), 2);
 
@@ -2260,7 +2261,7 @@ mod tests {
                     import_with_public_key: false,
                 },
                 aid: test_aid(),
-                serial: Some(10),
+                serial: 10,
             },
         )]);
 
@@ -2288,7 +2289,7 @@ mod tests {
 
         // Exactly one rescan happened, and cache now holds serial 20.
         assert_eq!(card.list_calls(), 1);
-        assert_eq!(key_cache.get(&ed_kg).unwrap().serial, Some(20));
+        assert_eq!(key_cache.get(&ed_kg).unwrap().serial, 20);
 
         let calls = card.sign_calls();
         assert_eq!(calls.len(), 2);

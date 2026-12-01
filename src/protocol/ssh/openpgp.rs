@@ -21,7 +21,7 @@ use crate::{
 pub(crate) struct OpenPgpCachedIdentity {
     slot: KeyCrt,
     attrs: AlgorithmAttributes,
-    serial: Option<u128>,
+    serial: u128,
 }
 
 const SSH_OPENPGP_SLOTS: [KeyCrt; 2] = [KeyCrt::Auth, KeyCrt::Sign];
@@ -72,7 +72,7 @@ impl SshApplet for OpenPgpCard {
         match self
             .sign_raw(
                 meta.slot,
-                check_serial.then_some(meta.serial).flatten(),
+                check_serial.then_some(meta.serial),
                 &prepared,
                 None,
                 None,
@@ -114,10 +114,7 @@ fn key_to_identity(
         return Ok(None);
     };
 
-    let comment = match key.serial {
-        Some(serial) => format!("OpenPGP {serial}:{:?}", key.slot),
-        None => format!("OpenPGP {:?}", key.slot),
-    };
+    let comment = format!("OpenPGP {}:{:?}", key.full_serial, key.slot);
 
     let identity = Identity {
         credential,

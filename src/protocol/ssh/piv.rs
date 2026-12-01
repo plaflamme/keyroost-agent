@@ -24,7 +24,7 @@ use crate::{
 pub(crate) struct PivCachedIdentity {
     slot: Slot,
     key_alg: KeyAlg,
-    serial: Option<u128>,
+    serial: u128,
 }
 
 pub(crate) fn probe_identities(
@@ -73,7 +73,7 @@ impl SshApplet for PivCard {
             .sign_raw(
                 meta.slot,
                 meta.key_alg,
-                check_serial.then_some(meta.serial).flatten(),
+                check_serial.then_some(meta.serial),
                 &prepared,
                 None,
                 None,
@@ -109,11 +109,7 @@ fn keys_to_identities(keys: Vec<PivKeyInfo>) -> Vec<(Identity, PivCachedIdentity
 
 fn key_to_identity(key: PivKeyInfo) -> Result<(Identity, PivCachedIdentity), crate::Error> {
     let credential = ssh_public_credentials(key.key_alg, key.public_key)?;
-    let comment = if let Some(serial) = key.serial {
-        format!("PIV {serial}:{:?}", key.slot)
-    } else {
-        format!("PIV {:?}", key.slot)
-    };
+    let comment = format!("PIV {}:{:?}", key.serial, key.slot);
     let identity = Identity {
         credential,
         comment,

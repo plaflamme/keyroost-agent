@@ -56,7 +56,7 @@ pub(crate) trait Pinentry {
     fn prompt_pin(
         &self,
         applet: Applet,
-        serial: Option<u128>,
+        serial: u128,
         options: PinPromptOptions<'_>,
     ) -> Result<Option<SecretBox<str>>, crate::Error>;
 }
@@ -64,7 +64,7 @@ pub(crate) trait Pinentry {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PinRequest<'a> {
     pub(crate) applet: Applet,
-    pub(crate) serial: Option<u128>,
+    pub(crate) serial: u128,
     pub(crate) allow_cache: bool,
     pub(crate) description: Option<&'a str>,
     pub(crate) env: Option<&'a PinentryEnv>,
@@ -149,7 +149,7 @@ impl<P: Pinentry + Send + Sync> PinProvider for ExternalCachedPinProvider<P> {
         request: PinRequest<'_>,
         verify: &mut dyn FnMut(&[u8]) -> Result<PinVerifyResult, crate::Error>,
     ) -> Result<bool, crate::Error> {
-        let use_external_cache = request.allow_cache && request.serial.is_some();
+        let use_external_cache = request.allow_cache;
         let Some(fresh_pin) = self.pinentry.prompt_pin(
             request.applet,
             request.serial,
@@ -169,7 +169,7 @@ impl<P: Pinentry + Send + Sync> PinProvider for ExternalCachedPinProvider<P> {
             PinVerifyResult::Rejected(_) if use_external_cache => {
                 tracing::debug!(
                     applet = %request.applet,
-                    serial = ?request.serial,
+                    serial = request.serial,
                     "PIN from external-cache-enabled pinentry rejected by card, retrying once without external cache"
                 );
                 let Some(retry_pin) = self.pinentry.prompt_pin(
@@ -210,7 +210,7 @@ impl Pinentry for SystemPinentry {
     fn prompt_pin(
         &self,
         applet: Applet,
-        serial: Option<u128>,
+        serial: u128,
         options: PinPromptOptions<'_>,
     ) -> Result<Option<SecretBox<str>>, crate::Error> {
         let binary = self.binary.as_deref().unwrap_or("pinentry");
@@ -239,7 +239,7 @@ impl Pinentry for SystemPinentry {
         };
 
         let mut reader = BufReader::new(stdout);
-        let use_external_cache = options.allow_external_cache && serial.is_some();
+        let use_external_cache = options.allow_external_cache;
         let result = interact_assuan(
             &mut reader,
             &mut stdin,
@@ -363,7 +363,7 @@ fn interact_assuan(
     reader: &mut impl BufRead,
     writer: &mut impl Write,
     applet: Applet,
-    serial: Option<u128>,
+    serial: u128,
     use_external_cache: bool,
     options: PinPromptOptions<'_>,
 ) -> Result<Option<SecretBox<str>>, AssuanError> {
@@ -396,10 +396,7 @@ fn interact_assuan(
 
         let description = match options.description {
             Some(desc) => Cow::Borrowed(desc),
-            None => Cow::Owned(match serial {
-                Some(serial) => format!("Please unlock {applet} card {serial}"),
-                None => format!("Please unlock the {applet} card"),
-            }),
+            None => Cow::Owned(format!("Please unlock {applet} card {serial}")),
         };
         expect_ok(
             reader,
@@ -416,7 +413,7 @@ fn interact_assuan(
             )?;
         }
 
-        if use_external_cache && let Some(serial) = serial {
+        if use_external_cache {
             if let AssuanResponse::Err { message, .. } =
                 send_command(reader, writer, "OPTION allow-external-password-cache")?
             {
@@ -477,7 +474,7 @@ mod tests {
     fn run_assuan_with_options(
         server_responses: &str,
         applet: Applet,
-        serial: Option<u128>,
+        serial: u128,
         use_external_cache: bool,
         options: PinPromptOptions<'_>,
     ) -> (Result<Option<String>, String>, Vec<String>) {
@@ -504,7 +501,7 @@ mod tests {
     fn run_assuan(
         server_responses: &str,
         applet: Applet,
-        serial: Option<u128>,
+        serial: u128,
         use_external_cache: bool,
         error: Option<&str>,
     ) -> (Result<Option<String>, String>, Vec<String>) {
@@ -534,7 +531,7 @@ mod tests {
             "OK closing connection\n",
         );
 
-        let (res, commands) = run_assuan(responses, Applet::Piv, Some(87_654_321), false, None);
+        let (res, commands) = run_assuan(responses, Applet::Piv, 87_654_321, false, None);
         assert_eq!(res, Ok(Some("12%3456".to_owned())));
         assert_eq!(
             commands,
@@ -548,7 +545,7 @@ mod tests {
     }
 
     #[test]
-    fn external_cache_emits_option_and_keyinfo_when_serial_present() {
+    fn external_cache_emits_option_and_keyinfo() {
         for (applet, expected_desc, expected_keyinfo) in [
             (
                 Applet::Piv,
@@ -572,7 +569,7 @@ mod tests {
                 "OK closing connection\n",
             );
 
-            let (res, commands) = run_assuan(responses, applet, Some(87_654_321), true, None);
+            let (res, commands) = run_assuan(responses, applet, 87_654_321, true, None);
             assert_eq!(res, Ok(Some("123456".to_owned())));
             assert_eq!(
                 commands,
@@ -586,30 +583,6 @@ mod tests {
                 ]
             );
         }
-    }
-
-    #[test]
-    fn external_cache_omitted_when_serial_is_none() {
-        let responses = concat!(
-            "OK Pleased to meet you\n",
-            "OK\n", // SETDESC
-            "OK\n", // SETPROMPT
-            "D 123456\n",
-            "OK\n", // GETPIN
-            "OK closing connection\n",
-        );
-
-        let (res, commands) = run_assuan(responses, Applet::Piv, None, true, None);
-        assert_eq!(res, Ok(Some("123456".to_owned())));
-        assert_eq!(
-            commands,
-            vec![
-                "SETDESC Please unlock the PIV card",
-                "SETPROMPT PIN",
-                "GETPIN",
-                "BYE",
-            ]
-        );
     }
 
     #[test]
@@ -627,7 +600,7 @@ mod tests {
         let (res, commands) = run_assuan(
             responses,
             Applet::Piv,
-            Some(87_654_321),
+            87_654_321,
             false,
             Some("Incorrect PIN"),
         );
@@ -654,7 +627,7 @@ mod tests {
             "OK closing connection\n",
         );
 
-        let (res, commands) = run_assuan(responses, Applet::OpenPgp, Some(42), false, None);
+        let (res, commands) = run_assuan(responses, Applet::OpenPgp, 42, false, None);
         assert_eq!(res, Ok(None));
         assert_eq!(
             commands,
@@ -680,7 +653,7 @@ mod tests {
             "OK closing connection\n",
         );
 
-        let (res, commands) = run_assuan(responses, Applet::Piv, Some(1), false, None);
+        let (res, commands) = run_assuan(responses, Applet::Piv, 1, false, None);
         assert_eq!(res, Ok(Some("123456".to_owned())));
         assert_eq!(
             commands,
@@ -709,7 +682,7 @@ mod tests {
         let (res, commands) = run_assuan_with_options(
             responses,
             Applet::OpenPgp,
-            Some(42),
+            42,
             false,
             PinPromptOptions {
                 description: Some("Sign commit\n100% verified"),
@@ -757,7 +730,7 @@ mod tests {
         let (res, commands) = run_assuan_with_options(
             responses,
             Applet::Piv,
-            Some(99),
+            99,
             false,
             PinPromptOptions {
                 env: Some(&env),
@@ -804,7 +777,7 @@ mod tests {
         let (res, commands) = run_assuan_with_options(
             responses,
             Applet::Piv,
-            None,
+            7,
             false,
             PinPromptOptions {
                 env: Some(&env),
@@ -817,7 +790,7 @@ mod tests {
             vec![
                 "OPTION ttyname=/dev/tty1",
                 "OPTION lc-messages=en_GB.UTF-8",
-                "SETDESC Please unlock the PIV card",
+                "SETDESC Please unlock PIV card 7",
                 "SETPROMPT PIN",
                 "GETPIN",
                 "BYE",
@@ -828,7 +801,7 @@ mod tests {
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct RecordedPrompt {
         applet: Applet,
-        serial: Option<u128>,
+        serial: u128,
         allow_external_cache: bool,
         error: Option<String>,
         description: Option<String>,
@@ -857,7 +830,7 @@ mod tests {
         fn prompt_pin(
             &self,
             applet: Applet,
-            serial: Option<u128>,
+            serial: u128,
             options: PinPromptOptions<'_>,
         ) -> Result<Option<super::SecretBox<str>>, crate::Error> {
             self.calls.lock().unwrap().push(RecordedPrompt {
@@ -889,7 +862,7 @@ mod tests {
             .verify_pin(
                 PinRequest {
                     applet: Applet::Piv,
-                    serial: Some(42),
+                    serial: 42,
                     allow_cache: true,
                     description: Some("Sign"),
                     env: Some(&env),
@@ -906,7 +879,7 @@ mod tests {
             provider.pinentry().calls(),
             vec![RecordedPrompt {
                 applet: Applet::Piv,
-                serial: Some(42),
+                serial: 42,
                 allow_external_cache: false,
                 error: None,
                 description: Some("Sign".to_owned()),
@@ -919,7 +892,7 @@ mod tests {
             .verify_pin(
                 PinRequest {
                     applet: Applet::OpenPgp,
-                    serial: Some(99),
+                    serial: 99,
                     allow_cache: true,
                     description: None,
                     env: None,
@@ -940,7 +913,7 @@ mod tests {
             .verify_pin(
                 PinRequest {
                     applet: Applet::Piv,
-                    serial: None,
+                    serial: 1,
                     allow_cache: false,
                     description: None,
                     env: None,
@@ -967,7 +940,7 @@ mod tests {
             .verify_pin(
                 PinRequest {
                     applet: Applet::Piv,
-                    serial: Some(7),
+                    serial: 7,
                     allow_cache: true,
                     description: Some("Unlock"),
                     env: None,
@@ -992,7 +965,7 @@ mod tests {
             vec![
                 RecordedPrompt {
                     applet: Applet::Piv,
-                    serial: Some(7),
+                    serial: 7,
                     allow_external_cache: true,
                     error: None,
                     description: Some("Unlock".to_owned()),
@@ -1000,7 +973,7 @@ mod tests {
                 },
                 RecordedPrompt {
                     applet: Applet::Piv,
-                    serial: Some(7),
+                    serial: 7,
                     allow_external_cache: false,
                     error: Some("Incorrect PIN".to_owned()),
                     description: Some("Unlock".to_owned()),
@@ -1020,7 +993,7 @@ mod tests {
             .verify_pin(
                 PinRequest {
                     applet: Applet::OpenPgp,
-                    serial: Some(11),
+                    serial: 11,
                     allow_cache: true,
                     description: None,
                     env: None,
@@ -1042,7 +1015,7 @@ mod tests {
             .verify_pin(
                 PinRequest {
                     applet: Applet::OpenPgp,
-                    serial: Some(11),
+                    serial: 11,
                     allow_cache: true,
                     description: None,
                     env: None,
@@ -1053,29 +1026,27 @@ mod tests {
         assert!(err.to_string().contains("blocked"));
         assert_eq!(fatal.pinentry().calls().len(), 1);
 
-        // Missing serial or allow_cache=false disables external cache and never retries.
-        for (serial, allow_cache) in [(None, true), (Some(11), false)] {
-            let provider =
-                ExternalCachedPinProvider::new(StubPinentry::new([Some("wrong"), Some("123456")]));
-            let err = provider
-                .verify_pin(
-                    PinRequest {
-                        applet: Applet::Piv,
-                        serial,
-                        allow_cache,
-                        description: None,
-                        env: None,
-                    },
-                    &mut |_| {
-                        Ok(PinVerifyResult::Rejected(crate::Error::Other(
-                            "wrong".into(),
-                        )))
-                    },
-                )
-                .unwrap_err();
-            assert!(err.to_string().contains("wrong"));
-            assert_eq!(provider.pinentry().calls().len(), 1);
-            assert!(!provider.pinentry().calls()[0].allow_external_cache);
-        }
+        // allow_cache=false disables external cache and never retries.
+        let provider =
+            ExternalCachedPinProvider::new(StubPinentry::new([Some("wrong"), Some("123456")]));
+        let err = provider
+            .verify_pin(
+                PinRequest {
+                    applet: Applet::Piv,
+                    serial: 11,
+                    allow_cache: false,
+                    description: None,
+                    env: None,
+                },
+                &mut |_| {
+                    Ok(PinVerifyResult::Rejected(crate::Error::Other(
+                        "wrong".into(),
+                    )))
+                },
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("wrong"));
+        assert_eq!(provider.pinentry().calls().len(), 1);
+        assert!(!provider.pinentry().calls()[0].allow_external_cache);
     }
 }
