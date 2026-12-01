@@ -106,10 +106,10 @@ PIN caching stores your smart card PIN between operations so you do not have to 
 | Mode | Storage | Trade-offs | Best use case |
 | --- | --- | --- | --- |
 | `none` (default) | Card state only | Prompts on every operation in `ephemeral` mode | Single-applet `persistent` mode, or maximum security |
-| `memory` | Process RAM (zeroized on drop) | Cleared on exit, idle, or lock | `ephemeral` mode without an OS keyring |
+| `memory` | Encrypted in process RAM (AES-256-GCM) | Cleared on exit, idle, or lock | `ephemeral` mode without an OS keyring |
 | `pinentry` | OS keyring through `pinentry` | Persists on disk and is accessible to desktop session processes | Desktop environments with GNOME Keyring, KWallet, or Keychain |
 
-- **`memory`**: Uses a sliding TTL (`--pin-cache-ttl`, default `10m`) and an optional maximum lifetime (`--pin-cache-max-ttl`, `0` disables). On Linux, `smithd` sets `PR_SET_DUMPABLE=0` to block core dumps and non-root `ptrace`.
+- **`memory`**: Uses a sliding TTL (`--pin-cache-ttl`, default `10m`) and an optional maximum lifetime (`--pin-cache-max-ttl`, `0` disables). Cached PINs are encrypted in RAM with AES-256-GCM using an ephemeral 16 KiB prekey held in locked (`mlock`), non-dumpable (`MADV_DONTDUMP` on Linux) memory. PINs are decrypted only transiently during card verification, and the prekey is wiped and discarded whenever the cache is empty. `smithd` also disables core dumps (`RLIMIT_CORE=0` on Unix) and sets `PR_SET_DUMPABLE=0` on Linux to block core dumps and non-root `ptrace`.
 - **`pinentry`**: Passes `allow-external-password-cache` to `pinentry`. This is less secure than `memory` because the OS keyring stores the PIN on disk.
 - **PIV `PinPolicy::Always`**: Slots with `Always` always prompt through `pinentry` and never use a cache.
 
