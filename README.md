@@ -1,9 +1,9 @@
-# keyroost-agent
+# smith-agent
 
-[![check](https://github.com/plaflamme/keyroost-agent/actions/workflows/check.yaml/badge.svg)](https://github.com/plaflamme/keyroost-agent/actions/workflows/check.yaml)
-[![rustdoc](https://img.shields.io/badge/docs-rustdoc-blue)](https://plaflamme.github.io/keyroost-agent/rustdoc/index.html)
+[![check](https://github.com/plaflamme/smith-agent/actions/workflows/check.yaml/badge.svg)](https://github.com/plaflamme/smith-agent/actions/workflows/check.yaml)
+[![rustdoc](https://img.shields.io/badge/docs-rustdoc-blue)](https://plaflamme.github.io/smith-agent/rustdoc/index.html)
 
-`keyroost-agent` is a pure-Rust SSH (`ssh-agent`) and GPG (`gpg-agent`) agent backed by smart-card PIV and OpenPGP identities using [keyroost](https://github.com/framefilter/keyroost) APIs. It can run as a socket-activated Home Manager service (`systemd` on Linux, `launchd` on macOS) or as a standalone binary, serving SSH, GPG, or both protocols concurrently.
+`smith-agent` (shipping the `smithd` daemon) is a pure-Rust SSH (`ssh-agent`) and GPG (`gpg-agent`) agent backed by smart-card PIV and OpenPGP identities using [keyroost](https://github.com/framefilter/keyroost) APIs. It can run as a socket-activated Home Manager service (`systemd` on Linux, `launchd` on macOS) or as a standalone binary, serving SSH, GPG, or both protocols concurrently.
 
 ## Features
 
@@ -28,19 +28,19 @@
 
 ### Home Manager Module
 
-Enable `services.keyroost-agent` in your Home Manager configuration to install `keyroost-agent`, configure `SSH_AUTH_SOCK` (when SSH is enabled), and set up socket activation (`systemd` user units `keyroost-agent-ssh.socket`, `keyroost-agent-gpg.socket`, and `keyroost-agent.service` on Linux; `launchd.agents.keyroost-agent` on macOS):
+Enable `services.smith-agent` in your Home Manager configuration to install `smithd`, configure `SSH_AUTH_SOCK` (when SSH is enabled), and set up socket activation (`systemd` user units `smithd-ssh.socket`, `smithd-gpg.socket`, and `smithd.service` on Linux; `launchd.agents.smithd` on macOS):
 
 ```nix
 {
   inputs = {
-    keyroost-agent.url = "github:plaflamme/keyroost-agent";
+    smith-agent.url = "github:plaflamme/smith-agent";
   };
-  outputs = { keyroost-agent, ... }: {
+  outputs = { smith-agent, ... }: {
     homeConfigurations.my-user = {
       imports = [
-        keyroost-agent.homeModules.keyroost-agent
+        smith-agent.homeModules.smith-agent
       ];
-      services.keyroost-agent = {
+      services.smith-agent = {
         enable = true;
         # SSH is enabled by default; enable GPG to also serve S.gpg-agent:
         # gpg.enable = true;
@@ -52,19 +52,19 @@ Enable `services.keyroost-agent` in your Home Manager configuration to install `
 }
 ```
 
-Refer to the [Home Manager module options](https://plaflamme.github.io/keyroost-agent/options.html) for all available settings.
+Refer to the [Home Manager module options](https://plaflamme.github.io/smith-agent/options.html) for all available settings.
 
 #### macOS (`nix-darwin` + Home Manager)
 
-On macOS, `services.keyroost-agent` configures `launchd.agents.keyroost-agent` instead of `systemd` user units:
+On macOS, `services.smith-agent` configures `launchd.agents.smithd` instead of `systemd` user units:
 
-- **Socket paths**: `ssh.socket` (default `"keyroost-agent/ssh.socket"`) and `gpg.socket` (default `"gnupg/S.gpg-agent"`) are resolved relative to `home.homeDirectory` on macOS unless an absolute path (starting with `/`) is given. On Linux, they are resolved relative to `$XDG_RUNTIME_DIR`.
-- **`SSH_AUTH_SOCK`**: When `ssh.enable = true`, Home Manager's `sshAuthSock` option sets `SSH_AUTH_SOCK` to the resolved `ssh.socket` path (for example `${home.homeDirectory}/keyroost-agent/ssh.socket`) in supported shells (`bash`, `fish`, and `nushell`).
-- **Pinentry**: `services.keyroost-agent.pinentry.package` defaults to `null` (using `pinentry` from `PATH`). On macOS, configure `services.keyroost-agent.pinentry.package` with `pinentry-mac` (or pass `--pinentry` when running standalone) for native GUI PIN prompts and optional Keychain integration.
+- **Socket paths**: `ssh.socket` (default `"smithd/ssh.socket"`) and `gpg.socket` (default `"gnupg/S.gpg-agent"`) are resolved relative to `home.homeDirectory` on macOS unless an absolute path (starting with `/`) is given. On Linux, they are resolved relative to `$XDG_RUNTIME_DIR`.
+- **`SSH_AUTH_SOCK`**: When `ssh.enable = true`, Home Manager's `sshAuthSock` option sets `SSH_AUTH_SOCK` to the resolved `ssh.socket` path (for example `${home.homeDirectory}/smithd/ssh.socket`) in supported shells (`bash`, `fish`, and `nushell`).
+- **Pinentry**: `services.smith-agent.pinentry.package` defaults to `null` (using `pinentry` from `PATH`). On macOS, configure `services.smith-agent.pinentry.package` with `pinentry-mac` (or pass `--pinentry` when running standalone) for native GUI PIN prompts and optional Keychain integration.
 
 ```nix
 {
-  services.keyroost-agent = {
+  services.smith-agent = {
     enable = true;
     # Use pinentry-mac for native macOS PIN prompts:
     pinentry.package = pkgs.pinentry_mac;
@@ -77,11 +77,11 @@ On macOS, `services.keyroost-agent` configures `launchd.agents.keyroost-agent` i
 
 ### GnuPG Setup
 
-When `services.keyroost-agent.gpg.enable = true`, `keyroost-agent` listens on `$XDG_RUNTIME_DIR/gnupg/S.gpg-agent` on Linux or `~/gnupg/S.gpg-agent` on macOS by default (configurable via `services.keyroost-agent.gpg.socket`) so `gpg` communicates directly with `keyroost-agent` instead of GnuPG's `gpg-agent` and `scdaemon`.
+When `services.smith-agent.gpg.enable = true`, `smithd` listens on `$XDG_RUNTIME_DIR/gnupg/S.gpg-agent` on Linux or `~/gnupg/S.gpg-agent` on macOS by default (configurable via `services.smith-agent.gpg.socket`) so `gpg` communicates directly with `smithd` instead of GnuPG's `gpg-agent` and `scdaemon`.
 
-> **macOS note:** On macOS, `XDG_RUNTIME_DIR` is typically unset and `gpg` expects `S.gpg-agent` at `~/.gnupg/S.gpg-agent` (check with `gpgconf --list-dirs agent-socket`). Set `services.keyroost-agent.gpg.socket = ".gnupg/S.gpg-agent";` (or pass `--gpg-socket "$(gpgconf --list-dirs agent-socket)"` standalone) so `keyroost-agent` binds where `gpg` looks.
+> **macOS note:** On macOS, `XDG_RUNTIME_DIR` is typically unset and `gpg` expects `S.gpg-agent` at `~/.gnupg/S.gpg-agent` (check with `gpgconf --list-dirs agent-socket`). Set `services.smith-agent.gpg.socket = ".gnupg/S.gpg-agent";` (or pass `--gpg-socket "$(gpgconf --list-dirs agent-socket)"` standalone) so `smithd` binds where `gpg` looks.
 
-1. **Disable GnuPG's own `gpg-agent` socket** so it does not conflict with `keyroost-agent`:
+1. **Disable GnuPG's own `gpg-agent` socket** so it does not conflict with `smithd`:
 
    ```nix
    services.gpg-agent.enable = false;
@@ -108,7 +108,7 @@ When `services.keyroost-agent.gpg.enable = true`, `keyroost-agent` listens on `$
 3. **Verify key discovery, signing, and decryption**:
 
    ```bash
-   # List smart-card secret key stubs discovered via keyroost-agent
+   # List smart-card secret key stubs discovered via smithd
    gpg --list-secret-keys --with-keygrip
 
    # Sign a message with the SIG (OPENPGP.1) slot
@@ -124,33 +124,33 @@ Run directly with Nix or Cargo:
 
 ```bash
 # SSH agent only:
-nix run github:plaflamme/keyroost-agent -- --ssh-socket /tmp/keyroost-ssh.sock
+nix run github:plaflamme/smith-agent -- --ssh-socket /tmp/smithd-ssh.sock
 
 # GPG agent only (pointing at GnuPG's runtime socket):
-nix run github:plaflamme/keyroost-agent -- --gpg-socket "$XDG_RUNTIME_DIR/gnupg/S.gpg-agent"
+nix run github:plaflamme/smith-agent -- --gpg-socket "$XDG_RUNTIME_DIR/gnupg/S.gpg-agent"
 
 # Both SSH and GPG concurrently:
-nix run github:plaflamme/keyroost-agent -- \
-  --ssh-socket /tmp/keyroost-ssh.sock \
+nix run github:plaflamme/smith-agent -- \
+  --ssh-socket /tmp/smithd-ssh.sock \
   --gpg-socket "$XDG_RUNTIME_DIR/gnupg/S.gpg-agent"
 
 # Or inside the repo devShell:
-cargo run -- --ssh-socket /tmp/keyroost-ssh.sock
+cargo run -- --ssh-socket /tmp/smithd-ssh.sock
 ```
 
 ### Socket Activation
 
 #### Linux (`systemd`)
 
-When neither `--ssh-socket` nor `--gpg-socket` is passed on Linux, `keyroost-agent` reads pre-bound sockets from systemd's `LISTEN_FDS`, `LISTEN_PID`, and `LISTEN_FDNAMES` environment variables. Each socket descriptor must be named `ssh` or `gpg` via `LISTEN_FDNAMES` (corresponding to `FileDescriptorName=ssh` and `FileDescriptorName=gpg` in the socket units, e.g. `LISTEN_FDNAMES=ssh`, `LISTEN_FDNAMES=gpg`, or `LISTEN_FDNAMES=ssh:gpg`).
+When neither `--ssh-socket` nor `--gpg-socket` is passed on Linux, `smithd` reads pre-bound sockets from systemd's `LISTEN_FDS`, `LISTEN_PID`, and `LISTEN_FDNAMES` environment variables. Each socket descriptor must be named `ssh` or `gpg` via `LISTEN_FDNAMES` (corresponding to `FileDescriptorName=ssh` and `FileDescriptorName=gpg` in the socket units, e.g. `LISTEN_FDNAMES=ssh`, `LISTEN_FDNAMES=gpg`, or `LISTEN_FDNAMES=ssh:gpg`).
 
-The Home Manager module configures `keyroost-agent-ssh.socket` (`FileDescriptorName=ssh`) and `keyroost-agent-gpg.socket` (`FileDescriptorName=gpg`) targeting `keyroost-agent.service` automatically.
+The Home Manager module configures `smithd-ssh.socket` (`FileDescriptorName=ssh`) and `smithd-gpg.socket` (`FileDescriptorName=gpg`) targeting `smithd.service` automatically.
 
 #### macOS (`launchd`)
 
-When neither `--ssh-socket` nor `--gpg-socket` is passed on macOS, `keyroost-agent` activates pre-bound sockets from `launchd` via `launch_activate_socket` using the named sockets `ssh` and `gpg` in the `Sockets` plist dictionary.
+When neither `--ssh-socket` nor `--gpg-socket` is passed on macOS, `smithd` activates pre-bound sockets from `launchd` via `launch_activate_socket` using the named sockets `ssh` and `gpg` in the `Sockets` plist dictionary.
 
-The Home Manager module configures `launchd.agents.keyroost-agent` with `Sockets.ssh` and/or `Sockets.gpg` automatically, leaving `KeepAlive` unset so idle exit works cleanly and `launchd` restarts the agent on the next socket connection.
+The Home Manager module configures `launchd.agents.smithd` with `Sockets.ssh` and/or `Sockets.gpg` automatically, leaving `KeepAlive` unset so idle exit works cleanly and `launchd` restarts the agent on the next socket connection.
 
 ## Applets, Connections & PIN Caching
 
@@ -158,7 +158,7 @@ The Home Manager module configures `launchd.agents.keyroost-agent` with `Sockets
 
 Switching between ISO 7816-4 applets (PIV and OpenPGP) or resetting a PC/SC connection clears the card's internal PIN verification state.
 
-By default (`--applet=auto`, `--connection=auto`), `keyroost-agent` probes the card at startup for usable keys:
+By default (`--applet=auto`, `--connection=auto`), `smithd` probes the card at startup for usable keys:
 
 - **SSH only**:
   - **Single applet has identities**: Activates only that applet and selects a `persistent` connection, relying on native on-card PIN verification state with zero PINs held in RAM.
@@ -172,7 +172,7 @@ By default (`--applet=auto`, `--connection=auto`), `keyroost-agent` probes the c
 
 ### Connection Modes
 
-`keyroost-agent` supports two PC/SC connection modes (`--connection` / `services.keyroost-agent.connection`):
+`smithd` supports two PC/SC connection modes (`--connection` / `services.smith-agent.connection`):
 
 - **`persistent`**: Holds a single PC/SC session open across requests so the smart card itself retains PIN verification state.
 - **`ephemeral`**: Opens and closes a fresh PC/SC session for each operation, immediately releasing the card between requests.
@@ -203,7 +203,7 @@ Security and runtime behavior:
 
 - PIN caching is opt-in; `none` is always the default.
 - **`memory`**: Uses a sliding TTL (`--pin-cache-ttl`, default `10m`) and an optional absolute lifetime cap (`--pin-cache-max-ttl`, `0` disables the cap). PINs are stored only in zeroized memory. On Linux, `PR_SET_DUMPABLE=0` is enabled to block core dumps and non-root `ptrace` attachment. A wrong or changed PIN is evicted immediately and triggers a single re-prompt.
-- **`pinentry`**: Sends `OPTION allow-external-password-cache` and `SETKEYINFO keyroost-agent-<applet>-<serial>` to `pinentry`. On an incorrect PIN, it retries once with `SETERROR Incorrect PIN` while bypassing the external cache. Note that this is generally considered **less secure** than in-process `memory` caching: the OS keyring persists the PIN to disk (encrypted with your login password) and usually allows any process in your desktop session to query stored secrets over D-Bus/IPC.
+- **`pinentry`**: Sends `OPTION allow-external-password-cache` and `SETKEYINFO smithd-<applet>-<serial>` to `pinentry`. On an incorrect PIN, it retries once with `SETERROR Incorrect PIN` while bypassing the external cache. Note that this is generally considered **less secure** than in-process `memory` caching: the OS keyring persists the PIN to disk (encrypted with your login password) and usually allows any process in your desktop session to query stored secrets over D-Bus/IPC.
 - **PIV `PinPolicy::Always`**: Slots configured with `Always` always prompt via `pinentry` and never read from or write to in-memory or external caches.
 
 ### Common Configurations
@@ -213,7 +213,7 @@ Security and runtime behavior:
 This is the automatic default when only one applet on the card holds SSH identities. To pin it explicitly:
 
 ```nix
-services.keyroost-agent = {
+services.smith-agent = {
   enable = true;
   applets = "piv"; # or "openpgp"
   connection = "persistent";
@@ -223,18 +223,18 @@ services.keyroost-agent = {
 ```
 
 ```bash
-keyroost-agent --ssh-socket /tmp/keyroost-ssh.sock \
+smithd --ssh-socket /tmp/smithd-ssh.sock \
   --applet=piv --connection=persistent --idle-timeout=30m --pin-cache=none
 ```
 
 #### 2. GPG-only (`gpg-agent`) setup
 
-Disable SSH and GnuPG's built-in `gpg-agent` so `keyroost-agent` exclusively serves `$XDG_RUNTIME_DIR/gnupg/S.gpg-agent` over a persistent OpenPGP session:
+Disable SSH and GnuPG's built-in `gpg-agent` so `smithd` exclusively serves `$XDG_RUNTIME_DIR/gnupg/S.gpg-agent` over a persistent OpenPGP session:
 
 ```nix
 services.gpg-agent.enable = false;
 
-services.keyroost-agent = {
+services.smith-agent = {
   enable = true;
   ssh.enable = false;
   gpg.enable = true;
@@ -244,7 +244,7 @@ services.keyroost-agent = {
 ```
 
 ```bash
-keyroost-agent --gpg-socket "$XDG_RUNTIME_DIR/gnupg/S.gpg-agent" \
+smithd --gpg-socket "$XDG_RUNTIME_DIR/gnupg/S.gpg-agent" \
   --connection=persistent --idle-timeout=30m
 ```
 
@@ -255,7 +255,7 @@ When both SSH and GPG use the OpenPGP applet, they share one persistent PC/SC se
 ```nix
 services.gpg-agent.enable = false;
 
-services.keyroost-agent = {
+services.smith-agent = {
   enable = true;
   ssh.enable = true;
   gpg.enable = true;
@@ -266,8 +266,8 @@ services.keyroost-agent = {
 ```
 
 ```bash
-keyroost-agent \
-  --ssh-socket /tmp/keyroost-ssh.sock \
+smithd \
+  --ssh-socket /tmp/smithd-ssh.sock \
   --gpg-socket "$XDG_RUNTIME_DIR/gnupg/S.gpg-agent" \
   --applet=openpgp --connection=persistent --idle-timeout=30m
 ```
@@ -279,7 +279,7 @@ Combining PIV for SSH with OpenPGP for GPG (or sharing the card with `ykman`/`ke
 ```nix
 services.gpg-agent.enable = false;
 
-services.keyroost-agent = {
+services.smith-agent = {
   enable = true;
   ssh.enable = true;
   gpg.enable = true;
@@ -293,8 +293,8 @@ services.keyroost-agent = {
 ```
 
 ```bash
-keyroost-agent \
-  --ssh-socket /tmp/keyroost-ssh.sock \
+smithd \
+  --ssh-socket /tmp/smithd-ssh.sock \
   --gpg-socket "$XDG_RUNTIME_DIR/gnupg/S.gpg-agent" \
   --connection=ephemeral --pin-cache=memory --pin-cache-ttl=10m --pin-cache-max-ttl=1h
 ```
@@ -302,7 +302,7 @@ keyroost-agent \
 #### 5. Delegating PIN caching to the desktop keyring
 
 ```nix
-services.keyroost-agent = {
+services.smith-agent = {
   enable = true;
   connection = "ephemeral";
   pinCache.mode = "pinentry";
@@ -310,7 +310,7 @@ services.keyroost-agent = {
 ```
 
 ```bash
-keyroost-agent --ssh-socket /tmp/keyroost-ssh.sock \
+smithd --ssh-socket /tmp/smithd-ssh.sock \
   --connection=ephemeral --pin-cache=pinentry
 ```
 
@@ -343,7 +343,7 @@ cargo clippy --workspace --all-targets
 
 ### NixOS VM Integration Checks
 
-On `x86_64-linux`, the flake defines end-to-end NixOS VM integration tests under `nix/checks/` exercising `keyroost-agent` with `sftcrd`, `keyroostctl`, `home-manager`, `openssh`, and `gnupg`:
+On `x86_64-linux`, the flake defines end-to-end NixOS VM integration tests under `nix/checks/` exercising `smithd` with `sftcrd`, `keyroostctl`, `home-manager`, `openssh`, and `gnupg`:
 
 ```bash
 nix flake check -L

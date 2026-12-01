@@ -4,7 +4,7 @@
   sftcrd,
   home-manager,
   nix-darwin,
-  keyroostAgentModule,
+  smithAgentModule,
 }:
 let
   lib = pkgs.lib;
@@ -20,7 +20,7 @@ let
       hostCfg = testDef.nodes.host or { };
       sftcrdConfig = hostCfg.services.sftcrd.config or null;
       usesOpenssh = hostCfg.services.openssh.enable or false;
-      agentConfig = hostCfg.home-manager.users.testuser.services.keyroost-agent or null;
+      agentConfig = hostCfg.home-manager.users.testuser.services.smith-agent or null;
     in
     {
       inherit name;
@@ -57,13 +57,13 @@ let
               home-manager.useUserPackages = true;
               home-manager.backupFileExtension = "backup";
               home-manager.users.runner = {
-                imports = [ keyroostAgentModule ];
+                imports = [ smithAgentModule ];
                 home.stateVersion = "24.11";
                 programs.bash.enable = true;
-                services.keyroost-agent =
+                services.smith-agent =
                   agentConfig
                   // {
-                    package = self.packages.aarch64-darwin.keyroost-agent-debug;
+                    package = self.packages.aarch64-darwin.smith-agent-debug;
                     pinentry.package = agentConfig.pinentry.package or mockPinentry;
                   }
                   // lib.optionalAttrs (agentConfig.gpg.enable or false) {
@@ -72,9 +72,9 @@ let
                       version = pkgs.gnupg.version;
                     };
                   };
-                launchd.agents.keyroost-agent.config = {
-                  StandardOutPath = "/tmp/keyroost-agent.log";
-                  StandardErrorPath = "/tmp/keyroost-agent.log";
+                launchd.agents.smithd.config = {
+                  StandardOutPath = "/tmp/smithd.log";
+                  StandardErrorPath = "/tmp/smithd.log";
                 };
               };
             }

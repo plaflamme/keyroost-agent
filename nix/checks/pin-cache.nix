@@ -25,7 +25,7 @@ in
       ];
     };
 
-    home-manager.users.testuser.services.keyroost-agent = {
+    home-manager.users.testuser.services.smith-agent = {
       enable = true;
       pinCache = {
         mode = "memory";

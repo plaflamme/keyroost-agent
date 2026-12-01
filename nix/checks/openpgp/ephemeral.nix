@@ -16,7 +16,7 @@ in
       openssh.authorizedKeys.keys = [ authPubKey ];
     };
 
-    home-manager.users.testuser.services.keyroost-agent = {
+    home-manager.users.testuser.services.smith-agent = {
       enable = true;
       connection = "ephemeral";
     };

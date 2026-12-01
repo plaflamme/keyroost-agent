@@ -16,7 +16,7 @@
 
     def start_agent(socket, extra_args=""):
         host.succeed(
-            f"keyroost-agent --socket {socket} {extra_args} >/tmp/keyroost-agent.log 2>&1 & echo $! > /tmp/agent.pid"
+            f"smithd --socket {socket} {extra_args} >/tmp/smithd.log 2>&1 & echo $! > /tmp/agent.pid"
         )
         host.wait_for_file(socket)
 
@@ -79,7 +79,7 @@
     stop_agent(named_sock)
 
     # 4. Invalid slot and --piv-slot combined with --applet=openpgp must fail.
-    host.fail("keyroost-agent --socket /tmp/bad.sock --piv-slot bogus")
-    host.fail("keyroost-agent --socket /tmp/bad.sock --applet=openpgp --piv-slot 9a")
+    host.fail("smithd --socket /tmp/bad.sock --piv-slot bogus")
+    host.fail("smithd --socket /tmp/bad.sock --applet=openpgp --piv-slot 9a")
   '';
 }

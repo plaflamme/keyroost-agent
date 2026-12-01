@@ -21,7 +21,7 @@ in
       ];
     };
 
-    home-manager.users.testuser.services.keyroost-agent.enable = true;
+    home-manager.users.testuser.services.smith-agent.enable = true;
 
     services.sftcrd.config = {
       pgp.slots = {

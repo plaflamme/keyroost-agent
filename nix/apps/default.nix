@@ -2,7 +2,7 @@
   pkgs,
   nix-darwin,
   keyroostctl,
-  keyroost-agent,
+  smith-agent,
   self,
   system,
   ...
@@ -15,7 +15,7 @@ let
   activateAndWaitForSftcrd = appName: ''
     tail_pid=""
     cleanup() {
-      pkill -x keyroost-agent 2>/dev/null || true
+      pkill -x smithd 2>/dev/null || true
       if [ -n "$tail_pid" ]; then
         kill "$tail_pid" 2>/dev/null || true
         wait "$tail_pid" 2>/dev/null || true
@@ -84,7 +84,7 @@ let
       testDef = if builtins.isFunction rawDef then rawDef { inherit pkgs; } else rawDef;
       hostCfg = testDef.nodes.host or { };
       authorizedKeys = hostCfg.users.users.testuser.openssh.authorizedKeys.keys or [ ];
-      usesAgent = (hostCfg.home-manager.users.testuser.services.keyroost-agent or null) != null;
+      usesAgent = (hostCfg.home-manager.users.testuser.services.smith-agent or null) != null;
       rawScript = testDef.testScript;
       testScriptBody = if builtins.isFunction rawScript then rawScript { } else rawScript;
       authorizedKeysFile = pkgs.writeText "${name}-authorized_keys" (
@@ -154,7 +154,7 @@ let
 
         host = Host()
 
-        ssh_socket = os.path.expanduser("~/keyroost-agent/ssh.socket")
+        ssh_socket = os.path.expanduser("~/smithd/ssh.socket")
         gpg_socket = os.path.expanduser("~/.gnupg/S.gpg-agent")
 
         def keyroostctl(
@@ -193,7 +193,7 @@ let
 
         def wait_for_agent_sockets(ssh: bool = True, gpg: bool = False) -> None:
             uid = os.getuid()
-            host.succeed(f"launchctl print gui/{uid}/org.nix-community.home.keyroost-agent >/dev/null")
+            host.succeed(f"launchctl print gui/{uid}/org.nix-community.home.smithd >/dev/null")
             if ssh:
                 host.wait_for_file(ssh_socket)
             if gpg:
@@ -213,10 +213,10 @@ let
             return run_user(cmd).strip()
 
         def get_agent_pid() -> str:
-            return host.succeed("pgrep -x keyroost-agent").strip()
+            return host.succeed("pgrep -x smithd").strip()
 
         def _dump_diagnostics() -> None:
-            for p in (Path("/tmp/keyroost-agent.log"), Path("/tmp/pinentry-commands.log")):
+            for p in (Path("/tmp/smithd.log"), Path("/tmp/pinentry-commands.log")):
                 if p.exists():
                     print(f"--- {p} ---", file=sys.stderr, flush=True)
                     print(p.read_text(errors="replace"), file=sys.stderr, flush=True)
@@ -245,13 +245,13 @@ let
               pkgs.openssl
               pkgs.openssh
               keyroostctl
-              keyroost-agent
+              smith-agent
               mockPinentry
             ];
             text = ''
-              rm -f /tmp/agent.sock /tmp/keyroost-agent.log /tmp/pinentry-responses /tmp/pinentry-commands.log
+              rm -f /tmp/agent.sock /tmp/smithd.log /tmp/pinentry-responses /tmp/pinentry-commands.log
               ${lib.optionalString usesAgent ''
-                mkdir -p "$HOME/keyroost-agent" "$HOME/.gnupg"
+                mkdir -p "$HOME/smithd" "$HOME/.gnupg"
                 chmod 700 "$HOME/.gnupg"
               ''}
               ${lib.optionalString (authorizedKeys != [ ]) ''
@@ -263,8 +263,8 @@ let
               ${activateAndWaitForSftcrd name}
               ${lib.optionalString usesAgent ''
                 uid=$(id -u)
-                plist="$HOME/Library/LaunchAgents/org.nix-community.home.keyroost-agent.plist"
-                if ! launchctl print "gui/$uid/org.nix-community.home.keyroost-agent" >/dev/null 2>&1; then
+                plist="$HOME/Library/LaunchAgents/org.nix-community.home.smithd.plist"
+                if ! launchctl print "gui/$uid/org.nix-community.home.smithd" >/dev/null 2>&1; then
                   launchctl bootstrap "gui/$uid" "$plist"
                 fi
               ''}

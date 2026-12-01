@@ -422,7 +422,7 @@ fn interact_assuan(
             {
                 tracing::debug!("pinentry rejected allow-external-password-cache: {message}");
             }
-            let keyinfo = format!("keyroost-agent-{}-{serial}", applet.keyinfo_name());
+            let keyinfo = format!("smithd-{}-{serial}", applet.keyinfo_name());
             if let AssuanResponse::Err { message, .. } = send_command(
                 reader,
                 writer,
@@ -553,12 +553,12 @@ mod tests {
             (
                 Applet::Piv,
                 "SETDESC Please unlock PIV card 87654321",
-                "SETKEYINFO keyroost-agent-piv-87654321",
+                "SETKEYINFO smithd-piv-87654321",
             ),
             (
                 Applet::OpenPgp,
                 "SETDESC Please unlock OpenPGP card 87654321",
-                "SETKEYINFO keyroost-agent-openpgp-87654321",
+                "SETKEYINFO smithd-openpgp-87654321",
             ),
         ] {
             let responses = concat!(

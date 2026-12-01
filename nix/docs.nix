@@ -6,13 +6,13 @@
 }:
 let
   ndgToml = pkgs.writeText "ndg.toml" ''
-    title = "keyroost-agent Documentation"
+    title = "smith-agent Documentation"
     revision = "main"
-    footer_text = "<a href=\"https://github.com/plaflamme/keyroost-agent\">keyroost-agent</a>"
+    footer_text = "<a href=\"https://github.com/plaflamme/smith-agent\">smith-agent</a>"
   '';
 in
 pkgs.stdenv.mkDerivation {
-  name = "keyroost-agent-docs";
+  name = "smith-agent-docs";
   src = ../.;
 
   nativeBuildInputs = [ pkgs.ndg ];
@@ -26,7 +26,7 @@ pkgs.stdenv.mkDerivation {
     ndg --config-file ${ndgToml} \
       html \
       --module-options ${optionsDoc.optionsJSON}/share/doc/nixos/options.json \
-      --options-filter-prefix services.keyroost-agent \
+      --options-filter-prefix services.smith-agent \
       --input-dir ./input \
       --output-dir ./dist
   '';

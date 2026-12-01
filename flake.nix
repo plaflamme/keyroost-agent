@@ -1,8 +1,8 @@
 {
   nixConfig = {
-    extra-substituters = [ "https://keyroost-agent.cachix.org" ];
+    extra-substituters = [ "https://smith-agent.cachix.org" ];
     extra-trusted-public-keys = [
-      "keyroost-agent.cachix.org-1:nrFszUmhznRvl52Zes9nEhgu7NjjJt/otBRAILg2Uo0="
+      "smith-agent.cachix.org-1:XMa6YOehOnVfkHHREPTwAHonwp3TeiB80vXi7LxoV2c="
     ];
   };
   inputs = {
@@ -45,13 +45,13 @@
       ...
     }:
     let
-      keyroostAgentModule =
+      smithAgentModule =
         { lib, pkgs, ... }:
         {
-          imports = [ ./nix/modules/keyroost-agent.nix ];
-          services.keyroost-agent.package =
+          imports = [ ./nix/modules/smith-agent.nix ];
+          services.smith-agent.package =
             lib.mkDefault
-              inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.keyroost-agent;
+              inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.smith-agent;
         };
     in
     flake-parts.lib.mkFlake { inherit inputs; } {
@@ -69,8 +69,8 @@
 
       flake = {
         homeModules = {
-          keyroost-agent = keyroostAgentModule;
-          default = keyroostAgentModule;
+          smith-agent = smithAgentModule;
+          default = smithAgentModule;
         };
 
         darwinConfigurations = import ./nix/checks/darwin.nix {
@@ -79,7 +79,7 @@
             sftcrd
             home-manager
             nix-darwin
-            keyroostAgentModule
+            smithAgentModule
             ;
           pkgs = nixpkgs.legacyPackages.aarch64-darwin;
         };
@@ -97,7 +97,7 @@
           eval = pkgs.lib.evalModules {
             specialArgs = { inherit pkgs; };
             modules = [
-              keyroostAgentModule
+              smithAgentModule
               { _module.check = false; }
             ];
           };
@@ -105,15 +105,15 @@
           craneLib = config.rust-project.crane-lib;
           src = config.rust-project.src;
           rustdoc = craneLib.cargoDoc (
-            config.rust-project.crates.keyroost-agent.crane.args
+            config.rust-project.crates.smith-agent.crane.args
             // {
               inherit src;
-              pname = "keyroost-agent-rustdoc";
+              pname = "smith-agent-rustdoc";
               cargoArtifacts = craneLib.buildDepsOnly (
-                config.rust-project.crates.keyroost-agent.crane.args
+                config.rust-project.crates.smith-agent.crane.args
                 // {
                   inherit src;
-                  pname = "keyroost-agent-rustdoc-deps";
+                  pname = "smith-agent-rustdoc-deps";
                 }
               );
               cargoDocExtraArgs = "--workspace --no-deps";
@@ -124,11 +124,12 @@
         {
           rust-project = {
             crates = {
-              keyroost-agent = {
+              smith-agent = {
                 crane = {
                   args = {
                     nativeBuildInputs = [ pkgs.pkg-config ];
                     buildInputs = [ pkgs.pcsclite ];
+                    meta.mainProgram = "smithd";
                   };
                 };
               };
@@ -137,15 +138,15 @@
           };
 
           packages = {
-            default = config.packages.keyroost-agent;
+            default = config.packages.smith-agent;
             docs = pkgs.callPackage ./nix/docs.nix {
               inherit optionsDoc rustdoc;
             };
-            keyroost-agent-debug = craneLib.buildPackage (
-              config.rust-project.crates.keyroost-agent.crane.args
+            smith-agent-debug = craneLib.buildPackage (
+              config.rust-project.crates.smith-agent.crane.args
               // {
                 inherit src;
-                pname = "keyroost-agent-debug";
+                pname = "smith-agent-debug";
                 CARGO_PROFILE = "dev";
               }
             );
@@ -153,15 +154,15 @@
 
           checks =
             let
-              keyroost-agent = config.packages.keyroost-agent-debug;
+              smith-agent = config.packages.smith-agent-debug;
               ctx = inputs // {
                 inherit
                   self
                   sftcrd
                   home-manager
                   keyroostctl
-                  keyroost-agent
-                  keyroostAgentModule
+                  smith-agent
+                  smithAgentModule
                   ;
               };
             in
@@ -175,7 +176,7 @@
                 nix-darwin
                 keyroostctl
                 ;
-              keyroost-agent = config.packages.keyroost-agent-debug;
+              smith-agent = config.packages.smith-agent-debug;
             }
           );
 

@@ -5,10 +5,10 @@
   ...
 }:
 let
-  cfg = config.services.keyroost-agent;
+  cfg = config.services.smith-agent;
   enabledSockets =
-    lib.optional cfg.ssh.enable "keyroost-agent-ssh.socket"
-    ++ lib.optional cfg.gpg.enable "keyroost-agent-gpg.socket";
+    lib.optional cfg.ssh.enable "smithd-ssh.socket"
+    ++ lib.optional cfg.gpg.enable "smithd-gpg.socket";
 
   verbosityFlag = {
     off = "-q";
@@ -20,7 +20,7 @@ let
   }.${cfg.logLevel};
 
   agentArgs =
-    [ "${cfg.package}/bin/keyroost-agent" ]
+    [ "${cfg.package}/bin/smithd" ]
     ++ lib.optional (verbosityFlag != null) verbosityFlag
     ++ lib.optional (cfg.gpg.version != null) "--gpg-version=${cfg.gpg.version}"
     ++ lib.optional (cfg.reader != null) "--reader=${cfg.reader}"
@@ -39,19 +39,12 @@ let
     socket: if lib.hasPrefix "/" socket then socket else "${config.home.homeDirectory}/${socket}";
 in
 {
-  imports = [
-    (lib.mkRenamedOptionModule
-      [ "services" "keyroost-agent" "socket" ]
-      [ "services" "keyroost-agent" "ssh" "socket" ]
-    )
-  ];
-
-  options.services.keyroost-agent = {
-    enable = lib.mkEnableOption "the socket-activated keyroost-agent user service";
+  options.services.smith-agent = {
+    enable = lib.mkEnableOption "the socket-activated smith-agent (`smithd`) user service";
 
     package = lib.mkOption {
       type = lib.types.package;
-      description = "The keyroost-agent package to use.";
+      description = "The smith-agent package to use.";
     };
 
     ssh = {
@@ -60,14 +53,14 @@ in
         default = true;
         description = ''
           Whether to enable the SSH agent protocol socket
-          (`keyroost-agent-ssh.socket` on Linux, `ssh` launchd socket on macOS).
+          (`smithd-ssh.socket` on Linux, `ssh` launchd socket on macOS).
         '';
       };
 
       socket = lib.mkOption {
         type = lib.types.str;
-        default = "keyroost-agent/ssh.socket";
-        example = "keyroost-agent/my.socket";
+        default = "smithd/ssh.socket";
+        example = "smithd/my.socket";
         description = ''
           The SSH agent's socket; interpreted as a suffix to {env}`$XDG_RUNTIME_DIR`
           on Linux, or relative to `home.homeDirectory` on macOS (unless an
@@ -82,14 +75,14 @@ in
         default = false;
         description = ''
           Whether to enable the GPG agent (Assuan) protocol socket
-          (`keyroost-agent-gpg.socket` on Linux, `gpg` launchd socket on macOS).
+          (`smithd-gpg.socket` on Linux, `gpg` launchd socket on macOS).
         '';
       };
 
       socket = lib.mkOption {
         type = lib.types.str;
         default = "gnupg/S.gpg-agent";
-        example = "keyroost-agent/gpg.socket";
+        example = "smithd/gpg.socket";
         description = ''
           The GPG agent's socket; interpreted as a suffix to {env}`$XDG_RUNTIME_DIR`
           on Linux, or relative to `home.homeDirectory` on macOS (unless an
@@ -106,7 +99,7 @@ in
           and `SCD GETINFO version`, passed via {option}`--gpg-version`. Set this
           (for example to `pkgs.gnupg.version`) to match your installed `gpg`
           client and avoid "server is older than us" warnings. When `null`,
-          `keyroost-agent` uses its built-in default (`2.4.9`).
+          `smithd` uses its built-in default (`2.4.9`).
         '';
       };
     };
@@ -242,7 +235,7 @@ in
       ];
       default = "error";
       description = ''
-        Verbosity level for `keyroost-agent` logging, mapped to
+        Verbosity level for `smithd` logging, mapped to
         {option}`-q` / {option}`-v` flags.
       '';
     };
@@ -252,16 +245,16 @@ in
     assertions = [
       {
         assertion = cfg.ssh.enable || cfg.gpg.enable;
-        message = "services.keyroost-agent: at least one of `ssh.enable` or `gpg.enable` must be true.";
+        message = "services.smith-agent: at least one of `ssh.enable` or `gpg.enable` must be true.";
       }
       {
         assertion = !(cfg.gpg.enable && cfg.applets == "piv");
-        message = "services.keyroost-agent: `gpg.enable` cannot be used with `applets = \"piv\"` because GPG agent support requires an OpenPGP applet.";
+        message = "services.smith-agent: `gpg.enable` cannot be used with `applets = \"piv\"` because GPG agent support requires an OpenPGP applet.";
       }
     ];
 
     # Grab the default binary name and fallback to expected value if `meta.mainProgram` not set
-    services.keyroost-agent.pinentry.program = lib.mkOptionDefault (
+    services.smith-agent.pinentry.program = lib.mkOptionDefault (
       cfg.pinentry.package.meta.mainProgram or "pinentry"
     );
 
@@ -286,16 +279,16 @@ in
             else
               ''$env.SSH_AUTH_SOCK = "${socketPath}"'';
         };
-      systemd.socketProviderUnit = lib.mkIf pkgs.stdenv.hostPlatform.isLinux "keyroost-agent.service";
+      systemd.socketProviderUnit = lib.mkIf pkgs.stdenv.hostPlatform.isLinux "smithd.service";
     };
 
     systemd.user = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
       sockets = {
-        "keyroost-agent-ssh" = lib.mkIf cfg.ssh.enable {
-          Unit.Description = "keyroost-agent SSH socket activation";
+        "smithd-ssh" = lib.mkIf cfg.ssh.enable {
+          Unit.Description = "smithd SSH socket activation";
           # systemd specifier syntax; %t is the user runtime directory ($XDG_RUNTIME_DIR)
           Socket = {
-            Service = "keyroost-agent.service";
+            Service = "smithd.service";
             ListenStream = [ "%t/${cfg.ssh.socket}" ];
             FileDescriptorName = "ssh";
             SocketMode = "0600";
@@ -303,11 +296,11 @@ in
           Install.WantedBy = [ "sockets.target" ];
         };
 
-        "keyroost-agent-gpg" = lib.mkIf cfg.gpg.enable {
-          Unit.Description = "keyroost-agent GPG socket activation";
+        "smithd-gpg" = lib.mkIf cfg.gpg.enable {
+          Unit.Description = "smithd GPG socket activation";
           # systemd specifier syntax; %t is the user runtime directory ($XDG_RUNTIME_DIR)
           Socket = {
-            Service = "keyroost-agent.service";
+            Service = "smithd.service";
             ListenStream = [ "%t/${cfg.gpg.socket}" ];
             FileDescriptorName = "gpg";
             SocketMode = "0600";
@@ -317,9 +310,9 @@ in
         };
       };
 
-      services."keyroost-agent" = {
+      services."smithd" = {
         Unit = {
-          Description = "keyroost-agent service";
+          Description = "smith-agent daemon (smithd)";
           Requires = enabledSockets;
           After = enabledSockets;
           RefuseManualStart = true;
@@ -330,7 +323,7 @@ in
       };
     };
 
-    launchd.agents.keyroost-agent = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
+    launchd.agents.smithd = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
       enable = true;
       config = {
         ProgramArguments = agentArgs;

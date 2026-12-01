@@ -21,7 +21,7 @@ in
       ];
     };
 
-    home-manager.users.testuser.services.keyroost-agent = {
+    home-manager.users.testuser.services.smith-agent = {
       enable = true;
       applets = "auto";
       connection = "auto";

@@ -47,8 +47,8 @@ in
     agent_socket = host.succeed(f"GNUPGHOME={gnupghome} gpgconf --list-dirs agent-socket").strip()
     host.succeed(f"mkdir -p \"$(dirname {agent_socket})\"")
 
-    # Start keyroost-agent serving the GPG Assuan protocol on that socket
-    host.succeed(f"keyroost-agent --gpg-socket {agent_socket} >/tmp/keyroost-agent.log 2>&1 &")
+    # Start smithd serving the GPG Assuan protocol on that socket
+    host.succeed(f"smithd --gpg-socket {agent_socket} >/tmp/smithd.log 2>&1 &")
     host.wait_for_file(agent_socket)
 
     # Verify KEYINFO --list exposes the card Sign keygrip
@@ -57,7 +57,7 @@ in
     )
     assert "${signKeygrip}" in keyinfo_out, f"Missing Sign keygrip in KEYINFO:\n{keyinfo_out}"
 
-    # Verify gpg --list-secret-keys discovers the card key via keyroost-agent
+    # Verify gpg --list-secret-keys discovers the card key via smithd
     secret_keys = host.succeed(
         f"GNUPGHOME={gnupghome} gpg --batch --no-autostart --list-secret-keys --with-keygrip"
     )

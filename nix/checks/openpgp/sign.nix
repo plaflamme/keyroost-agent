@@ -24,9 +24,9 @@ in
   };
 
   testScript = ''
-    # Start keyroost-agent in background binding to a unix socket
+    # Start smithd in background binding to a unix socket
     socket = "/tmp/agent.sock"
-    host.succeed(f"keyroost-agent --socket {socket} >/tmp/keyroost-agent.log 2>&1 &")
+    host.succeed(f"smithd --socket {socket} >/tmp/smithd.log 2>&1 &")
     host.wait_for_file(socket)
 
     # Verify ssh-add -L lists the pre-configured Auth and Sign identities

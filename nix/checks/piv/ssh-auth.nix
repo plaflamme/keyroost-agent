@@ -16,7 +16,7 @@ in
       openssh.authorizedKeys.keys = [ sshPubKey ];
     };
 
-    home-manager.users.testuser.services.keyroost-agent.enable = true;
+    home-manager.users.testuser.services.smith-agent.enable = true;
 
     services.sftcrd.config = {
       piv.slots."9a" = {
@@ -52,7 +52,7 @@ in
     # Provide the valid PIV PIN via mockPinentry
     run_user("printf '123456\n' > /tmp/pinentry-responses")
 
-    # Authenticate over SSH using the socket-activated keyroost-agent and SSH_AUTH_SOCK
+    # Authenticate over SSH using the socket-activated smithd and SSH_AUTH_SOCK
     ssh_output = ssh_auth("${pubKeyFile}")
     assert ssh_output == "ok", f"Expected 'ok', got {ssh_output!r}"
 

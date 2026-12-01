@@ -4,8 +4,8 @@
   sftcrd,
   home-manager,
   keyroostctl,
-  keyroost-agent,
-  keyroostAgentModule,
+  smith-agent,
+  smithAgentModule,
   system,
   ...
 }:
@@ -45,11 +45,11 @@ let
               home-manager.useGlobalPkgs = true;
               home-manager.users = lib.mkIf (config.users.users ? testuser) {
                 testuser = {
-                  imports = [ keyroostAgentModule ];
+                  imports = [ smithAgentModule ];
                   home.stateVersion = "26.11";
                   programs.bash.enable = true;
-                  services.keyroost-agent = {
-                    package = keyroost-agent;
+                  services.smith-agent = {
+                    package = smith-agent;
                     pinentry.package = lib.mkDefault mockPinentry;
                   };
                 };
@@ -66,7 +66,7 @@ let
                 pkgs.openssh
                 pkgs.yubico-piv-tool
                 keyroostctl
-                keyroost-agent
+                smith-agent
                 mockPinentry
               ];
             };
@@ -79,7 +79,7 @@ let
           host.wait_for_unit("pcscd.socket")
           host.wait_for_unit("sftcrd.service")
 
-          ssh_socket = "/run/user/1000/keyroost-agent/ssh.socket"
+          ssh_socket = "/run/user/1000/smithd/ssh.socket"
           gpg_socket = "/run/user/1000/gnupg/S.gpg-agent"
 
           def keyroostctl(args, pin="123456", admin_pin="12345678", mgmt="010203040506070801020304050607080102030405060708", **kwargs):
@@ -107,10 +107,10 @@ let
               host.wait_for_unit("user@1000.service")
               host.wait_for_unit("home-manager-testuser.service")
               if ssh:
-                  host.wait_for_unit("keyroost-agent-ssh.socket", "testuser")
+                  host.wait_for_unit("smithd-ssh.socket", "testuser")
                   host.wait_for_file(ssh_socket)
               if gpg:
-                  host.wait_for_unit("keyroost-agent-gpg.socket", "testuser")
+                  host.wait_for_unit("smithd-gpg.socket", "testuser")
                   host.wait_for_file(gpg_socket)
 
           def ssh_auth(pub_file):
@@ -126,7 +126,7 @@ let
               return run_user(cmd).strip()
 
           def get_agent_pid():
-              return run_user("systemctl --user show -p MainPID --value keyroost-agent.service").strip()
+              return run_user("systemctl --user show -p MainPID --value smithd.service").strip()
         '';
       };
     };

@@ -7,9 +7,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::{Parser, ValueEnum};
-use keyroost_agent::{
-    ConnectionMode, KeyroostAgentOptions, OpenPgpOptions, PinCacheStrategy, PivOptions, PivSlot,
-    Protocol, ProtocolListeners, ProtocolSockets,
+use smith_agent::{
+    AgentOptions, ConnectionMode, OpenPgpOptions, PinCacheStrategy, PivOptions, PivSlot, Protocol,
+    ProtocolListeners, ProtocolSockets,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
@@ -276,7 +276,7 @@ struct Cli {
     #[arg(
         long = "gpg-version",
         value_name = "VERSION",
-        value_parser = keyroost_agent::parse_gpg_version
+        value_parser = smith_agent::parse_gpg_version
     )]
     gpg_version: Option<String>,
 
@@ -297,7 +297,7 @@ struct Cli {
         long = "piv-slot",
         value_name = "SLOT",
         value_delimiter = ',',
-        value_parser = keyroost_agent::parse_piv_slot
+        value_parser = smith_agent::parse_piv_slot
     )]
     piv_slots: Vec<PivSlot>,
 
@@ -310,7 +310,7 @@ struct Cli {
         long,
         value_name = "DURATION",
         default_value = "30m",
-        value_parser = keyroost_agent::parse_duration
+        value_parser = smith_agent::parse_duration
     )]
     idle_timeout: Duration,
 
@@ -319,11 +319,11 @@ struct Cli {
     pin_cache: PinCacheMode,
 
     /// Sliding TTL for cached PINs (e.g. 30s, 10m, 1h)
-    #[arg(long, value_parser = keyroost_agent::parse_duration, default_value = "10m")]
+    #[arg(long, value_parser = smith_agent::parse_duration, default_value = "10m")]
     pin_cache_ttl: Duration,
 
     /// Optional absolute maximum lifetime for cached PINs (0 disables the cap)
-    #[arg(long, value_parser = keyroost_agent::parse_duration, default_value = "0")]
+    #[arg(long, value_parser = smith_agent::parse_duration, default_value = "0")]
     pin_cache_max_ttl: Duration,
 }
 
@@ -540,7 +540,7 @@ fn probe_reader(
     let piv_has_keys = supports_piv
         && reader.has_piv
         && applet != AppletSelection::OpenPgp
-        && keyroost_agent::probe_piv_identities(piv_options).unwrap_or_else(|err| {
+        && smith_agent::probe_piv_identities(piv_options).unwrap_or_else(|err| {
             tracing::warn!("failed to probe PIV identities: {err}");
             false
         });
@@ -549,9 +549,9 @@ fn probe_reader(
         && reader.has_openpgp
         && applet != AppletSelection::Piv
         && if enabled.contains(&Protocol::Gpg) {
-            keyroost_agent::probe_openpgp_gpg_keys(openpgp_options)
+            smith_agent::probe_openpgp_gpg_keys(openpgp_options)
         } else {
-            keyroost_agent::probe_openpgp_identities(openpgp_options)
+            smith_agent::probe_openpgp_identities(openpgp_options)
         }
         .unwrap_or_else(|err| {
             tracing::warn!("failed to probe OpenPGP keys: {err}");
@@ -629,7 +629,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    let agent_options = KeyroostAgentOptions {
+    let agent_options = AgentOptions {
         piv: resolved.use_piv.then_some(piv_options),
         openpgp: resolved.use_openpgp.then_some(openpgp_options),
         pinentry_binary: opts.pinentry,
@@ -642,12 +642,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     match source {
         SocketSource::Cli(sockets) => {
-            keyroost_agent::run_protocols(sockets, agent_options).await?;
+            smith_agent::run_protocols(sockets, agent_options).await?;
         }
         SocketSource::Activated(listeners) => {
-            keyroost_agent::run_with_listeners(
+            smith_agent::run_with_listeners(
                 listeners,
-                KeyroostAgentOptions {
+                AgentOptions {
                     exit_on_idle: true,
                     ..agent_options
                 },
@@ -667,7 +667,7 @@ mod tests {
         resolve_systemd_protocol,
     };
     use clap::Parser;
-    use keyroost_agent::{ConnectionMode, PinCacheStrategy, PivSlot, Protocol};
+    use smith_agent::{ConnectionMode, PinCacheStrategy, PivSlot, Protocol};
     use std::collections::BTreeSet;
     use std::path::PathBuf;
     use std::time::Duration;
@@ -714,34 +714,31 @@ mod tests {
 
     #[test]
     fn cli_parses_ssh_and_gpg_socket_flags() {
-        let default_cli = Cli::try_parse_from(["keyroost-agent"]).unwrap();
+        let default_cli = Cli::try_parse_from(["smithd"]).unwrap();
         assert_eq!(default_cli.ssh_socket, None);
         assert_eq!(default_cli.gpg_socket, None);
 
-        let ssh_long =
-            Cli::try_parse_from(["keyroost-agent", "--ssh-socket", "/tmp/ssh.sock"]).unwrap();
+        let ssh_long = Cli::try_parse_from(["smithd", "--ssh-socket", "/tmp/ssh.sock"]).unwrap();
         assert_eq!(ssh_long.ssh_socket, Some(PathBuf::from("/tmp/ssh.sock")));
         assert_eq!(ssh_long.gpg_socket, None);
 
-        let ssh_alias =
-            Cli::try_parse_from(["keyroost-agent", "--socket", "/tmp/legacy.sock"]).unwrap();
+        let ssh_alias = Cli::try_parse_from(["smithd", "--socket", "/tmp/legacy.sock"]).unwrap();
         assert_eq!(
             ssh_alias.ssh_socket,
             Some(PathBuf::from("/tmp/legacy.sock"))
         );
         assert_eq!(ssh_alias.gpg_socket, None);
 
-        let ssh_short = Cli::try_parse_from(["keyroost-agent", "-s", "/tmp/short.sock"]).unwrap();
+        let ssh_short = Cli::try_parse_from(["smithd", "-s", "/tmp/short.sock"]).unwrap();
         assert_eq!(ssh_short.ssh_socket, Some(PathBuf::from("/tmp/short.sock")));
         assert_eq!(ssh_short.gpg_socket, None);
 
-        let gpg_only =
-            Cli::try_parse_from(["keyroost-agent", "--gpg-socket", "/tmp/gpg.sock"]).unwrap();
+        let gpg_only = Cli::try_parse_from(["smithd", "--gpg-socket", "/tmp/gpg.sock"]).unwrap();
         assert_eq!(gpg_only.ssh_socket, None);
         assert_eq!(gpg_only.gpg_socket, Some(PathBuf::from("/tmp/gpg.sock")));
 
         let both = Cli::try_parse_from([
-            "keyroost-agent",
+            "smithd",
             "--ssh-socket",
             "/tmp/ssh.sock",
             "--gpg-socket",
@@ -754,17 +751,17 @@ mod tests {
 
     #[test]
     fn cli_parses_gpg_version_and_rejects_invalid() {
-        let default_cli = Cli::try_parse_from(["keyroost-agent"]).unwrap();
+        let default_cli = Cli::try_parse_from(["smithd"]).unwrap();
         assert_eq!(default_cli.gpg_version, None);
 
-        let custom = Cli::try_parse_from(["keyroost-agent", "--gpg-version", "2.4.9"]).unwrap();
+        let custom = Cli::try_parse_from(["smithd", "--gpg-version", "2.4.9"]).unwrap();
         assert_eq!(custom.gpg_version.as_deref(), Some("2.4.9"));
 
-        let beta = Cli::try_parse_from(["keyroost-agent", "--gpg-version=2.5.1-beta1"]).unwrap();
+        let beta = Cli::try_parse_from(["smithd", "--gpg-version=2.5.1-beta1"]).unwrap();
         assert_eq!(beta.gpg_version.as_deref(), Some("2.5.1-beta1"));
 
-        assert!(Cli::try_parse_from(["keyroost-agent", "--gpg-version", "2.4"]).is_err());
-        assert!(Cli::try_parse_from(["keyroost-agent", "--gpg-version", ""]).is_err());
+        assert!(Cli::try_parse_from(["smithd", "--gpg-version", "2.4"]).is_err());
+        assert!(Cli::try_parse_from(["smithd", "--gpg-version", ""]).is_err());
     }
 
     #[test]
@@ -778,7 +775,7 @@ mod tests {
         assert!(empty_err.contains("FileDescriptorName"));
         assert!(empty_err.contains("ssh, gpg"));
 
-        let unit_err = resolve_systemd_protocol("keyroost-agent.socket").unwrap_err();
+        let unit_err = resolve_systemd_protocol("smithd.socket").unwrap_err();
         assert!(unit_err.contains("FileDescriptorName"));
         assert!(unit_err.contains("ssh, gpg"));
 
@@ -788,11 +785,11 @@ mod tests {
 
     #[test]
     fn cli_parses_piv_slots_and_rejects_invalid() {
-        let default_cli = Cli::try_parse_from(["keyroost-agent"]).unwrap();
+        let default_cli = Cli::try_parse_from(["smithd"]).unwrap();
         assert_eq!(default_cli.piv_slots, Vec::<PivSlot>::new());
 
         let cli = Cli::try_parse_from([
-            "keyroost-agent",
+            "smithd",
             "--piv-slot",
             "9c,9d",
             "--piv-slot",
@@ -812,7 +809,7 @@ mod tests {
             ]
         );
 
-        assert!(Cli::try_parse_from(["keyroost-agent", "--piv-slot", "bogus"]).is_err());
+        assert!(Cli::try_parse_from(["smithd", "--piv-slot", "bogus"]).is_err());
     }
 
     #[test]
@@ -850,7 +847,7 @@ mod tests {
 
     #[test]
     fn cli_defaults_applet_connection_and_pin_cache() {
-        let cli = Cli::try_parse_from(["keyroost-agent"]).unwrap();
+        let cli = Cli::try_parse_from(["smithd"]).unwrap();
         assert_eq!(cli.applet, AppletSelection::Auto);
         assert_eq!(cli.connection, ConnectionSelection::Auto);
         assert_eq!(cli.idle_timeout, Duration::from_mins(30));
@@ -861,32 +858,32 @@ mod tests {
 
     #[test]
     fn cli_parses_idle_timeout_options() {
-        let default_cli = Cli::try_parse_from(["keyroost-agent"]).unwrap();
+        let default_cli = Cli::try_parse_from(["smithd"]).unwrap();
         assert_eq!(default_cli.idle_timeout, Duration::from_mins(30));
 
-        let five_min = Cli::try_parse_from(["keyroost-agent", "--idle-timeout", "5m"]).unwrap();
+        let five_min = Cli::try_parse_from(["smithd", "--idle-timeout", "5m"]).unwrap();
         assert_eq!(five_min.idle_timeout, Duration::from_secs(300));
 
-        let disabled = Cli::try_parse_from(["keyroost-agent", "--idle-timeout", "0"]).unwrap();
+        let disabled = Cli::try_parse_from(["smithd", "--idle-timeout", "0"]).unwrap();
         assert!(disabled.idle_timeout.is_zero());
         assert_eq!(
             (!disabled.idle_timeout.is_zero()).then_some(disabled.idle_timeout),
             None
         );
 
-        let bare_secs = Cli::try_parse_from(["keyroost-agent", "--idle-timeout", "45"]).unwrap();
+        let bare_secs = Cli::try_parse_from(["smithd", "--idle-timeout", "45"]).unwrap();
         assert_eq!(bare_secs.idle_timeout, Duration::from_secs(45));
 
-        let one_hour = Cli::try_parse_from(["keyroost-agent", "--idle-timeout", "1h"]).unwrap();
+        let one_hour = Cli::try_parse_from(["smithd", "--idle-timeout", "1h"]).unwrap();
         assert_eq!(one_hour.idle_timeout, Duration::from_secs(3600));
 
-        assert!(Cli::try_parse_from(["keyroost-agent", "--idle-timeout", "bogus"]).is_err());
+        assert!(Cli::try_parse_from(["smithd", "--idle-timeout", "bogus"]).is_err());
     }
 
     #[test]
     fn cli_parses_explicit_pin_cache_options() {
         let cli = Cli::try_parse_from([
-            "keyroost-agent",
+            "smithd",
             "--pin-cache=memory",
             "--pin-cache-ttl=30s",
             "--pin-cache-max-ttl=1h",
@@ -896,7 +893,7 @@ mod tests {
         assert_eq!(cli.pin_cache_ttl, Duration::from_secs(30));
         assert_eq!(cli.pin_cache_max_ttl, Duration::from_hours(1));
 
-        let pinentry_cli = Cli::try_parse_from(["keyroost-agent", "--pin-cache=pinentry"]).unwrap();
+        let pinentry_cli = Cli::try_parse_from(["smithd", "--pin-cache=pinentry"]).unwrap();
         assert_eq!(pinentry_cli.pin_cache, PinCacheMode::Pinentry);
     }
 
@@ -949,7 +946,7 @@ mod tests {
                 ("ephemeral", ConnectionSelection::Ephemeral),
             ] {
                 let cli = Cli::try_parse_from([
-                    "keyroost-agent",
+                    "smithd",
                     "--applet",
                     applet_arg,
                     "--connection",

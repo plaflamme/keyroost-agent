@@ -1,8 +1,13 @@
 [package]
-name = "keyroost-agent"
+name = "smith-agent"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-Rust SSH and GPG (gpg-agent) agent backed by smart-card PIV and OpenPGP applets via keyroost APIs"
+default-run = "smithd"
+
+[[bin]]
+name = "smithd"
+path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }

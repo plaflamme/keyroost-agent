@@ -65,7 +65,7 @@ impl AppletSupport {
     }
 }
 
-/// Supported agent protocols served by `keyroost-agent`.
+/// Supported agent protocols served by `smith-agent`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Protocol {
     /// SSH agent (`ssh-agent`) protocol.
@@ -111,7 +111,7 @@ impl Protocol {
         }
     }
 
-    fn validate_options(self, options: &KeyroostAgentOptions) -> Result<(), std::io::Error> {
+    fn validate_options(self, options: &AgentOptions) -> Result<(), std::io::Error> {
         let support = self.supported_applets();
         if support.requires_piv() && options.piv.is_none() {
             return Err(std::io::Error::new(
@@ -375,9 +375,9 @@ pub enum PinCacheStrategy {
     Pinentry,
 }
 
-/// Configuration options for running `keyroost-agent` (SSH, GPG, or both protocols).
+/// Configuration options for running `smith-agent` (SSH, GPG, or both protocols).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct KeyroostAgentOptions {
+pub struct AgentOptions {
     /// Optional PIV smart-card applet configuration (used by the SSH protocol).
     pub piv: Option<PivOptions>,
     /// Optional `OpenPGP` smart-card applet configuration (used by SSH and/or GPG protocols).
@@ -596,7 +596,7 @@ async fn serve_protocols(
 /// connections.
 pub async fn run_protocols(
     sockets: ProtocolSockets,
-    options: KeyroostAgentOptions,
+    options: AgentOptions,
 ) -> Result<(), std::io::Error> {
     if sockets.is_empty() {
         return Err(std::io::Error::new(
@@ -678,7 +678,7 @@ async fn run_with_idle_management(
 /// required applet options are missing, or any I/O error raised while serving connections.
 pub async fn run_with_listeners(
     listeners: ProtocolListeners,
-    options: KeyroostAgentOptions,
+    options: AgentOptions,
 ) -> Result<(), std::io::Error> {
     if listeners.is_empty() {
         return Err(std::io::Error::new(
@@ -690,7 +690,7 @@ pub async fn run_with_listeners(
         protocol.validate_options(&options)?;
     }
 
-    let KeyroostAgentOptions {
+    let AgentOptions {
         piv,
         openpgp,
         pinentry_binary,
@@ -760,9 +760,9 @@ pub async fn run_with_listeners(
 #[cfg(test)]
 mod tests {
     use super::{
-        ConnectionMode, KeyroostAgentOptions, OpenPgpOptions, PinCacheStrategy, Protocol,
-        ProtocolListener, ProtocolListeners, ProtocolSockets, parse_duration, parse_gpg_version,
-        run_protocols, run_with_listeners,
+        AgentOptions, ConnectionMode, OpenPgpOptions, PinCacheStrategy, Protocol, ProtocolListener,
+        ProtocolListeners, ProtocolSockets, parse_duration, parse_gpg_version, run_protocols,
+        run_with_listeners,
     };
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
@@ -822,10 +822,8 @@ mod tests {
 
     #[tokio::test]
     async fn run_with_listener_exits_cleanly_on_idle_in_socket_activated_mode() {
-        let socket_path = std::env::temp_dir().join(format!(
-            "keyroost-agent-idle-test-{}.sock",
-            std::process::id()
-        ));
+        let socket_path =
+            std::env::temp_dir().join(format!("smith-agent-idle-test-{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&socket_path);
         let _cleanup = RemoveFileOnDrop(socket_path.clone());
         let listener = UnixListener::bind(&socket_path).unwrap();
@@ -849,7 +847,7 @@ mod tests {
         let start = Instant::now();
         let result = run_with_listeners(
             ProtocolListeners::new().with(Protocol::Ssh, listener),
-            KeyroostAgentOptions {
+            AgentOptions {
                 connection_mode: ConnectionMode::Persistent,
                 idle_timeout: Some(Duration::from_millis(80)),
                 exit_on_idle: true,
@@ -869,30 +867,27 @@ mod tests {
 
     #[tokio::test]
     async fn run_protocols_and_run_with_listeners_reject_empty_protocols() {
-        let err = run_protocols(ProtocolSockets::default(), KeyroostAgentOptions::default())
+        let err = run_protocols(ProtocolSockets::default(), AgentOptions::default())
             .await
             .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
 
-        let err = run_with_listeners(
-            ProtocolListeners::default(),
-            KeyroostAgentOptions::default(),
-        )
-        .await
-        .unwrap_err();
+        let err = run_with_listeners(ProtocolListeners::default(), AgentOptions::default())
+            .await
+            .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     }
 
     #[tokio::test]
     async fn run_protocols_and_run_with_listeners_reject_gpg_without_openpgp() {
         let pid = std::process::id();
-        let gpg_path = std::env::temp_dir().join(format!("keyroost-agent-gpg-noop-{pid}.sock"));
+        let gpg_path = std::env::temp_dir().join(format!("smith-agent-gpg-noop-{pid}.sock"));
         let _ = std::fs::remove_file(&gpg_path);
         let _gpg_cleanup = RemoveFileOnDrop(gpg_path.clone());
 
         let err = run_protocols(
             ProtocolSockets::new().with(Protocol::Gpg, &gpg_path),
-            KeyroostAgentOptions::default(),
+            AgentOptions::default(),
         )
         .await
         .unwrap_err();
@@ -905,7 +900,7 @@ mod tests {
         let gpg_listener = UnixListener::bind(&gpg_path).unwrap();
         let err = run_with_listeners(
             ProtocolListeners::new().with(Protocol::Gpg, gpg_listener),
-            KeyroostAgentOptions::default(),
+            AgentOptions::default(),
         )
         .await
         .unwrap_err();
@@ -915,8 +910,8 @@ mod tests {
     #[tokio::test]
     async fn run_with_listeners_serves_ssh_and_gpg_concurrently_with_shared_idle_timer() {
         let pid = std::process::id();
-        let ssh_path = std::env::temp_dir().join(format!("keyroost-agent-dual-ssh-{pid}.sock"));
-        let gpg_path = std::env::temp_dir().join(format!("keyroost-agent-dual-gpg-{pid}.sock"));
+        let ssh_path = std::env::temp_dir().join(format!("smith-agent-dual-ssh-{pid}.sock"));
+        let gpg_path = std::env::temp_dir().join(format!("smith-agent-dual-gpg-{pid}.sock"));
         let _ = std::fs::remove_file(&ssh_path);
         let _ = std::fs::remove_file(&gpg_path);
         let _ssh_cleanup = RemoveFileOnDrop(ssh_path.clone());
@@ -994,7 +989,7 @@ mod tests {
                     ProtocolListener::new(gpg_listener)
                         .with_socket_name(gpg_path.to_string_lossy().into_owned()),
                 ),
-            KeyroostAgentOptions {
+            AgentOptions {
                 openpgp: Some(OpenPgpOptions::new("mock-reader")),
                 connection_mode: ConnectionMode::Persistent,
                 idle_timeout: Some(Duration::from_millis(120)),
@@ -1044,7 +1039,7 @@ mod tests {
     #[tokio::test]
     async fn run_with_listeners_reports_configured_gpg_version() {
         let gpg_path = std::env::temp_dir().join(format!(
-            "keyroost-agent-gpg-version-test-{}.sock",
+            "smith-agent-gpg-version-test-{}.sock",
             std::process::id()
         ));
         let _ = std::fs::remove_file(&gpg_path);
@@ -1082,7 +1077,7 @@ mod tests {
 
         let result = run_with_listeners(
             ProtocolListeners::new().with(Protocol::Gpg, gpg_listener),
-            KeyroostAgentOptions {
+            AgentOptions {
                 openpgp: Some(OpenPgpOptions::new("mock-reader")),
                 connection_mode: ConnectionMode::Persistent,
                 idle_timeout: Some(Duration::from_millis(80)),
@@ -1102,7 +1097,7 @@ mod tests {
         // Persistent mode with memory PIN cache and exit_on_idle: starts sweeper, serves request,
         // and exits cleanly when idle (aborting sweeper via AbortOnDrop).
         let persistent_path = std::env::temp_dir().join(format!(
-            "keyroost-agent-memcache-persistent-{}.sock",
+            "smith-agent-memcache-persistent-{}.sock",
             std::process::id()
         ));
         let _ = std::fs::remove_file(&persistent_path);
@@ -1122,7 +1117,7 @@ mod tests {
 
         let result = run_with_listeners(
             ProtocolListeners::new().with(Protocol::Ssh, persistent_listener),
-            KeyroostAgentOptions {
+            AgentOptions {
                 connection_mode: ConnectionMode::Persistent,
                 idle_timeout: Some(Duration::from_millis(60)),
                 exit_on_idle: true,
@@ -1140,7 +1135,7 @@ mod tests {
         // Ephemeral mode with idle_timeout=None and memory PIN cache: starts sweeper, serves
         // request, and cleans up cleanly when cancelled.
         let ephemeral_path = std::env::temp_dir().join(format!(
-            "keyroost-agent-memcache-ephemeral-{}.sock",
+            "smith-agent-memcache-ephemeral-{}.sock",
             std::process::id()
         ));
         let _ = std::fs::remove_file(&ephemeral_path);
@@ -1149,7 +1144,7 @@ mod tests {
 
         let server_task = tokio::spawn(run_with_listeners(
             ProtocolListeners::new().with(Protocol::Ssh, ephemeral_listener),
-            KeyroostAgentOptions {
+            AgentOptions {
                 connection_mode: ConnectionMode::Ephemeral,
                 idle_timeout: None,
                 exit_on_idle: false,

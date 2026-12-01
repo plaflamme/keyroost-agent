@@ -22,7 +22,7 @@ in
       ];
     };
 
-    home-manager.users.testuser.services.keyroost-agent = {
+    home-manager.users.testuser.services.smith-agent = {
       enable = true;
       pinCache.mode = "pinentry";
     };
@@ -79,7 +79,7 @@ in
     piv_log = read_new_log()
     assert "SETDESC Please unlock PIV card 87654321" in piv_log, f"Missing PIV SETDESC:\n{piv_log}"
     assert "OPTION allow-external-password-cache" in piv_log, f"Missing allow-external-password-cache:\n{piv_log}"
-    assert "SETKEYINFO keyroost-agent-piv-87654321" in piv_log, f"Missing PIV SETKEYINFO:\n{piv_log}"
+    assert "SETKEYINFO smithd-piv-87654321" in piv_log, f"Missing PIV SETKEYINFO:\n{piv_log}"
     assert piv_log.count("GETPIN") == 1, f"Expected 1 GETPIN for PIV auth:\n{piv_log}"
 
     # 2. OpenPGP SSH auth enables external password cache with OpenPGP keyinfo
@@ -89,7 +89,7 @@ in
     pgp_log = read_new_log()
     assert "SETDESC Please unlock OpenPGP card 87654321" in pgp_log, f"Missing OpenPGP SETDESC:\n{pgp_log}"
     assert "OPTION allow-external-password-cache" in pgp_log, f"Missing allow-external-password-cache:\n{pgp_log}"
-    assert "SETKEYINFO keyroost-agent-openpgp-87654321" in pgp_log, f"Missing OpenPGP SETKEYINFO:\n{pgp_log}"
+    assert "SETKEYINFO smithd-openpgp-87654321" in pgp_log, f"Missing OpenPGP SETKEYINFO:\n{pgp_log}"
     assert pgp_log.count("GETPIN") == 1, f"Expected 1 GETPIN for OpenPGP auth:\n{pgp_log}"
 
     # 3. Wrong PIN from external-cache-enabled prompt retries once with SETERROR
@@ -103,7 +103,7 @@ in
 
     initial_session, retry_session = sessions
     assert "OPTION allow-external-password-cache" in initial_session, f"Initial session missing external cache option:\n{initial_session}"
-    assert "SETKEYINFO keyroost-agent-piv-87654321" in initial_session, f"Initial session missing SETKEYINFO:\n{initial_session}"
+    assert "SETKEYINFO smithd-piv-87654321" in initial_session, f"Initial session missing SETKEYINFO:\n{initial_session}"
     assert "SETERROR Incorrect PIN" not in initial_session, f"Initial session should not have SETERROR:\n{initial_session}"
 
     assert "SETERROR Incorrect PIN" in retry_session, f"Retry session missing SETERROR:\n{retry_session}"

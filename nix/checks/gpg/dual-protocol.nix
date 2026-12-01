@@ -35,7 +35,7 @@ in
     # Ensure Home Manager links user systemd socket units before linger-users starts user@1000.
     systemd.services."home-manager-testuser".before = [ "linger-users.service" ];
 
-    home-manager.users.testuser.services.keyroost-agent = {
+    home-manager.users.testuser.services.smith-agent = {
       enable = true;
       ssh.enable = true;
       gpg.enable = true;
@@ -106,9 +106,9 @@ in
     run_user("gpg --batch --no-autostart --decrypt -o /tmp/decrypted /tmp/payload.gpg")
     run_user("cmp /tmp/payload /tmp/decrypted")
 
-    # Confirm a single socket-activated keyroost-agent process handled all SSH + GPG operations
+    # Confirm a single socket-activated smithd process handled all SSH + GPG operations
     final_pid = get_agent_pid()
-    assert final_pid == agent_pid, f"keyroost-agent PID changed from {agent_pid} to {final_pid}"
+    assert final_pid == agent_pid, f"smithd PID changed from {agent_pid} to {final_pid}"
 
     # Verify pinentry was called twice: once for PW1_OTHER (SSH Auth, reused by GPG Decrypt)
     # and once for PW1_SIGN (GPG Sign)

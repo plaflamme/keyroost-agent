@@ -9,12 +9,12 @@
     info = json.loads(keyroostctl("--json openpgp info"))
     serial = int(info["serial"], 16)
 
-    # Start keyroost-agent in background binding to a unix socket
+    # Start smithd in background binding to a unix socket
     socket = "/tmp/agent.sock"
-    host.succeed(f"keyroost-agent --socket {socket} >/tmp/keyroost-agent.log 2>&1 &")
+    host.succeed(f"smithd --socket {socket} >/tmp/smithd.log 2>&1 &")
     host.wait_for_file(socket)
 
-    # Query keyroost-agent via ssh-add -L to list public keys
+    # Query smithd via ssh-add -L to list public keys
     agent_output = host.succeed(f"SSH_AUTH_SOCK={socket} ssh-add -L").strip()
     print(f"Agent output:\n{agent_output}")
 
