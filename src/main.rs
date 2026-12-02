@@ -492,22 +492,22 @@ fn activated_listeners() -> Result<Option<ProtocolListeners>, Box<dyn std::error
     Ok(None)
 }
 
-fn select_reader(
+fn select_readers(
     filter: Option<&str>,
-) -> Result<keyroost_transport::ReaderProbe, Box<dyn std::error::Error>> {
-    let mut readers = keyroost_transport::probe_readers()?
+) -> Result<Vec<keyroost_transport::ReaderProbe>, Box<dyn std::error::Error>> {
+    let filter_lower = filter.map(str::to_lowercase);
+    let readers: Vec<_> = keyroost_transport::probe_readers()?
         .into_iter()
-        .filter(|reader| reader.has_piv || reader.has_openpgp);
-    let reader = match filter {
-        Some(name) => readers.find(|probed| {
-            probed
-                .reader_name
-                .to_lowercase()
-                .contains(&name.to_lowercase())
-        }),
-        None => readers.next(),
-    };
-    reader.ok_or_else(|| "No PC/SC reader found.".into())
+        .filter(|reader| reader.has_piv || reader.has_openpgp)
+        .filter(|reader| match &filter_lower {
+            Some(name) => reader.reader_name.to_lowercase().contains(name),
+            None => true,
+        })
+        .collect();
+    if readers.is_empty() {
+        return Err("No PC/SC reader found.".into());
+    }
+    Ok(readers)
 }
 
 enum SocketSource {
@@ -539,8 +539,8 @@ fn resolve_socket_source(
     }
 }
 
-fn probe_reader(
-    reader: &keyroost_transport::ReaderProbe,
+fn probe_readers(
+    readers: &[keyroost_transport::ReaderProbe],
     applet: AppletSelection,
     enabled: &BTreeSet<Protocol>,
     piv_options: &PivOptions,
@@ -550,9 +550,11 @@ fn probe_reader(
     let supports_openpgp = enabled
         .iter()
         .any(|proto| proto.supported_applets().openpgp);
+    let has_piv = readers.iter().any(|reader| reader.has_piv);
+    let has_openpgp = readers.iter().any(|reader| reader.has_openpgp);
 
     let piv_has_keys = supports_piv
-        && reader.has_piv
+        && has_piv
         && applet != AppletSelection::OpenPgp
         && smith_agent::probe_piv_identities(piv_options).unwrap_or_else(|err| {
             tracing::warn!("failed to probe PIV identities: {err}");
@@ -560,7 +562,7 @@ fn probe_reader(
         });
 
     let openpgp_has_keys = supports_openpgp
-        && reader.has_openpgp
+        && has_openpgp
         && applet != AppletSelection::Piv
         && if enabled.contains(&Protocol::Gpg) {
             smith_agent::probe_openpgp_gpg_keys(openpgp_options)
@@ -574,11 +576,11 @@ fn probe_reader(
 
     ReaderProbe {
         piv: AppletProbe {
-            present: reader.has_piv,
+            present: has_piv,
             has_keys: piv_has_keys,
         },
         openpgp: AppletProbe {
-            present: reader.has_openpgp,
+            present: has_openpgp,
             has_keys: openpgp_has_keys,
         },
     }
@@ -601,16 +603,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let source = resolve_socket_source(opts.protocol_sockets())?;
     let enabled = source.enabled_protocols();
-    let reader = select_reader(opts.reader.as_deref())?;
+    let readers = select_readers(opts.reader.as_deref())?;
+    let reader_names: Vec<&str> = readers
+        .iter()
+        .map(|reader| reader.reader_name.as_str())
+        .collect();
 
     let piv_options = PivOptions {
-        reader: reader.reader_name.clone(),
+        reader_filter: opts.reader.clone(),
         slots: piv_slots.clone(),
     };
-    let openpgp_options = OpenPgpOptions::new(reader.reader_name.clone());
+    let openpgp_options = OpenPgpOptions {
+        reader_filter: opts.reader.clone(),
+    };
 
-    let probe = probe_reader(
-        &reader,
+    let probe = probe_readers(
+        &readers,
         opts.applet,
         &enabled,
         &piv_options,
@@ -619,15 +627,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if opts.applet == AppletSelection::Auto && !probe.piv.has_keys && !probe.openpgp.has_keys {
         tracing::warn!(
-            "no usable keys found on reader '{}'; keeping available applets",
-            reader.reader_name
+            readers = ?reader_names,
+            "no usable keys found on matching readers; keeping available applets"
         );
     }
 
     let resolved = resolve_config(opts.applet, opts.connection, &enabled, probe)?;
 
     tracing::info!(
-        reader = %reader.reader_name,
+        readers = ?reader_names,
+        reader_filter = ?opts.reader,
         protocols = ?enabled,
         piv = resolved.use_piv,
         piv_slots = ?piv_slots,

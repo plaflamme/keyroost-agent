@@ -286,10 +286,12 @@ impl ProtocolListeners {
 }
 
 /// Configuration options for the PIV smart-card applet.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PivOptions {
-    /// PC/SC reader name to open.
-    pub reader: String,
+    /// Optional case-insensitive PC/SC reader name substring filter.
+    ///
+    /// When `None`, all connected PC/SC readers with a PIV applet are discovered.
+    pub reader_filter: Option<String>,
     /// Optional explicit list of PIV slots to expose.
     ///
     /// When `None`, the default slot set (`Authentication`, `CardAuthentication`,
@@ -299,13 +301,20 @@ pub struct PivOptions {
 }
 
 impl PivOptions {
-    /// Create PIV options for `reader` using the default slot set.
+    /// Create PIV options filtering readers by `reader_filter` using the default slot set.
     #[must_use]
-    pub fn new(reader: impl Into<String>) -> Self {
+    pub fn new(reader_filter: impl Into<String>) -> Self {
         Self {
-            reader: reader.into(),
+            reader_filter: Some(reader_filter.into()),
             slots: None,
         }
+    }
+
+    /// Set the optional case-insensitive PC/SC reader name substring filter.
+    #[must_use]
+    pub fn with_reader_filter(mut self, reader_filter: Option<String>) -> Self {
+        self.reader_filter = reader_filter;
+        self
     }
 
     /// Restrict the exposed PIV slots to `slots`.
@@ -317,19 +326,28 @@ impl PivOptions {
 }
 
 /// Configuration options for the `OpenPGP` smart-card applet.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OpenPgpOptions {
-    /// PC/SC reader name to open.
-    pub reader: String,
+    /// Optional case-insensitive PC/SC reader name substring filter.
+    ///
+    /// When `None`, all connected PC/SC readers with an `OpenPGP` applet are discovered.
+    pub reader_filter: Option<String>,
 }
 
 impl OpenPgpOptions {
-    /// Create `OpenPGP` options for `reader`.
+    /// Create `OpenPGP` options filtering readers by `reader_filter`.
     #[must_use]
-    pub fn new(reader: impl Into<String>) -> Self {
+    pub fn new(reader_filter: impl Into<String>) -> Self {
         Self {
-            reader: reader.into(),
+            reader_filter: Some(reader_filter.into()),
         }
+    }
+
+    /// Set the optional case-insensitive PC/SC reader name substring filter.
+    #[must_use]
+    pub fn with_reader_filter(mut self, reader_filter: Option<String>) -> Self {
+        self.reader_filter = reader_filter;
+        self
     }
 }
 
@@ -511,34 +529,34 @@ pub fn parse_duration(s: &str) -> Result<Duration, String> {
     Ok(Duration::from_secs(total_secs))
 }
 
-/// Check whether the PIV applet configured by `options` has at least one usable SSH identity.
+/// Check whether any PIV applet matching `options` has at least one usable SSH identity.
 ///
 /// # Errors
 ///
-/// Returns an error if communicating with the PIV applet fails.
+/// Returns an error if communicating with PC/SC fails.
 pub fn probe_piv_identities(options: &PivOptions) -> Result<bool, std::io::Error> {
-    ssh_piv::probe_identities(&options.reader, options.slots.clone())
+    ssh_piv::probe_identities(options.reader_filter.as_deref(), options.slots.as_deref())
         .map_err(|err| std::io::Error::other(err.to_string()))
 }
 
-/// Check whether the `OpenPGP` applet configured by `options` has at least one usable SSH identity.
+/// Check whether any `OpenPGP` applet matching `options` has at least one usable SSH identity.
 ///
 /// # Errors
 ///
-/// Returns an error if communicating with the `OpenPGP` applet fails.
+/// Returns an error if communicating with PC/SC fails.
 pub fn probe_openpgp_identities(options: &OpenPgpOptions) -> Result<bool, std::io::Error> {
-    ssh_openpgp::probe_identities(&options.reader)
+    ssh_openpgp::probe_identities(options.reader_filter.as_deref())
         .map_err(|err| std::io::Error::other(err.to_string()))
 }
 
-/// Check whether the `OpenPGP` applet configured by `options` has at least one usable GPG key
+/// Check whether any `OpenPGP` applet matching `options` has at least one usable GPG key
 /// across the Sign, Decrypt, and Auth slots.
 ///
 /// # Errors
 ///
-/// Returns an error if communicating with the `OpenPGP` applet fails.
+/// Returns an error if communicating with PC/SC fails.
 pub fn probe_openpgp_gpg_keys(options: &OpenPgpOptions) -> Result<bool, std::io::Error> {
-    OpenPgpCard::probe_keys(&options.reader, &GPG_OPENPGP_SLOTS)
+    OpenPgpCard::probe_keys(options.reader_filter.as_deref(), &GPG_OPENPGP_SLOTS)
         .map_err(|err| std::io::Error::other(err.to_string()))
 }
 
@@ -721,14 +739,19 @@ pub async fn run_with_listeners(
     let ctx = AgentContext {
         piv: piv.map(|opts| {
             PivCard::new(
-                opts.reader,
+                opts.reader_filter,
                 opts.slots,
                 Arc::clone(&pin_provider),
                 connection_mode,
             )
         }),
-        openpgp: openpgp
-            .map(|opts| OpenPgpCard::new(opts.reader, Arc::clone(&pin_provider), connection_mode)),
+        openpgp: openpgp.map(|opts| {
+            OpenPgpCard::new(
+                opts.reader_filter,
+                Arc::clone(&pin_provider),
+                connection_mode,
+            )
+        }),
         pin_provider: Arc::clone(&pin_provider),
         idle_tracker: idle_tracker.clone(),
         gpg_version: gpg_version.unwrap_or_else(|| DEFAULT_GPG_VERSION.to_owned()),

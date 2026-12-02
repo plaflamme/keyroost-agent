@@ -1,5 +1,7 @@
+mod discovery;
 pub(crate) mod openpgp;
 pub(crate) mod piv;
+mod pool;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CardOperationOutcome<T> {

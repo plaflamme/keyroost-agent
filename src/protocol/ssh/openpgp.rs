@@ -36,8 +36,8 @@ const SHA512_DIGEST_INFO_PREFIX: &[u8] = &[
     0x00, 0x04, 0x40,
 ];
 
-pub(crate) fn probe_identities(reader: &str) -> Result<bool, crate::Error> {
-    let keys = OpenPgpCard::list_keys_ephemeral(reader, &SSH_OPENPGP_SLOTS)?;
+pub(crate) fn probe_identities(reader_filter: Option<&str>) -> Result<bool, crate::Error> {
+    let keys = OpenPgpCard::list_keys_ephemeral_matching(reader_filter, &SSH_OPENPGP_SLOTS)?;
     Ok(!keys_to_identities(keys).is_empty())
 }
 
@@ -64,19 +64,13 @@ impl SshApplet for OpenPgpCard {
     async fn sign_with_meta(
         &self,
         meta: &Self::Meta,
-        check_serial: bool,
+        _check_serial: bool,
         data: &[u8],
         rsa_sig_hash: Option<HashAlg>,
     ) -> Result<CardOperationOutcome<Signature>, crate::Error> {
         let prepared = prepare_sign_input(meta.attrs, data, rsa_sig_hash)?;
         match self
-            .sign_raw(
-                meta.slot,
-                check_serial.then_some(meta.serial),
-                &prepared,
-                None,
-                None,
-            )
+            .sign_raw(meta.slot, Some(meta.serial), &prepared, None, None)
             .await?
         {
             CardOperationOutcome::Completed(raw_sig) => {
