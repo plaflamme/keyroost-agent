@@ -771,7 +771,7 @@ async fn execute_sign<C: GpgCardBackend>(
     prompt_env: Option<&PinentryEnv>,
 ) -> Result<(AlgorithmAttributes, CardOperationOutcome<Vec<u8>>), (u32, String)> {
     let prepared = prepare_sign_input(cached.attrs, hash_algo, digest)?;
-    let expected_serial = from_cache.then_some(cached.serial);
+    let expected_serial = Some(cached.serial);
 
     let first_attempt = card
         .sign_raw(
@@ -803,7 +803,13 @@ async fn execute_sign<C: GpgCardBackend>(
 
     let fresh_prepared = prepare_sign_input(fresh.attrs, hash_algo, digest)?;
     let outcome = card
-        .sign_raw(fresh.slot, None, &fresh_prepared, prompt_desc, prompt_env)
+        .sign_raw(
+            fresh.slot,
+            Some(fresh.serial),
+            &fresh_prepared,
+            prompt_desc,
+            prompt_env,
+        )
         .await
         .map_err(|err| map_card_error(&err))?;
     Ok((fresh.attrs, outcome))
@@ -999,7 +1005,7 @@ async fn execute_decrypt<C: GpgCardBackend>(
     prompt_desc: Option<&str>,
     prompt_env: Option<&PinentryEnv>,
 ) -> Result<(AlgorithmAttributes, CardOperationOutcome<Vec<u8>>), (u32, String)> {
-    let expected_serial = from_cache.then_some(cached.serial);
+    let expected_serial = Some(cached.serial);
     let first_attempt = run_decrypt_op(
         card,
         cached.attrs,
@@ -1027,9 +1033,16 @@ async fn execute_decrypt<C: GpgCardBackend>(
         return Ok((cached.attrs, CardOperationOutcome::NotFound));
     };
 
-    let outcome = run_decrypt_op(card, fresh.attrs, None, enc_val, prompt_desc, prompt_env)
-        .await
-        .map_err(DecryptOpError::into_assuan)?;
+    let outcome = run_decrypt_op(
+        card,
+        fresh.attrs,
+        Some(fresh.serial),
+        enc_val,
+        prompt_desc,
+        prompt_env,
+    )
+    .await
+    .map_err(DecryptOpError::into_assuan)?;
     Ok((fresh.attrs, outcome))
 }
 
@@ -2294,7 +2307,7 @@ mod tests {
         let calls = card.sign_calls();
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].expected_serial, Some(10));
-        assert_eq!(calls[1].expected_serial, None);
+        assert_eq!(calls[1].expected_serial, Some(20));
 
         client.command("BYE").await;
         handle.await.unwrap();
