@@ -101,7 +101,7 @@ in
     assert ssh_auth("${pivPubFile}") == "ok"
 
     count, pinentry_log = getpin_count()
-    assert "SETDESC Please unlock OpenPGP card 87654321" in pinentry_log, f"Missing OpenPGP SETDESC:\n{pinentry_log}"
+    assert "SETDESC Please unlock OpenPGP card 05397FB1" in pinentry_log, f"Missing OpenPGP SETDESC:\n{pinentry_log}"
     assert count == 2, f"Expected 2 GETPIN calls (1 PIV + 1 OpenPGP), got {count}:\n{pinentry_log}"
 
     # 3. ssh-add -D clears the in-memory PIN cache for both applets

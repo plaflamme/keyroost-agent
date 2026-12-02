@@ -63,7 +63,7 @@ in
     # Verify mockPinentry was invoked with the expected card description and GETPIN count:
     # 1 for Auth (reused on second Auth via persistent session) + 1 for Sign = 2
     pinentry_log = host.succeed("cat /tmp/pinentry-commands.log")
-    assert "SETDESC Please unlock OpenPGP card 87654321" in pinentry_log, f"Missing SETDESC in pinentry log:\n{pinentry_log}"
+    assert "SETDESC Please unlock OpenPGP card 05397FB1" in pinentry_log, f"Missing SETDESC in pinentry log:\n{pinentry_log}"
     assert pinentry_log.count("GETPIN") == 2, f"Expected 2 GETPIN calls, got:\n{pinentry_log}"
   '';
 }

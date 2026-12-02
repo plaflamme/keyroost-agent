@@ -32,8 +32,8 @@
 
     # Exhaustive validation: both identities must be present matching the converted public keys and comments
     expected_lines = "\n".join([
-        f"{expected_pubkey} PIV 87654321:Authentication",
-        f"{expected_rsa_pubkey} PIV 87654321:Signature",
+        f"{expected_pubkey} 87654321:piv:9A",
+        f"{expected_rsa_pubkey} 87654321:piv:9C",
     ])
     assert agent_output == expected_lines, f"Expected exactly:\n{expected_lines!r}\nGot:\n{agent_output!r}"
   '';

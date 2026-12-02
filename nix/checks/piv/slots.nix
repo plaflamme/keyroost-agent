@@ -29,9 +29,9 @@
     start_agent(default_sock)
     default_lines = host.succeed(f"SSH_AUTH_SOCK={default_sock} ssh-add -L").strip().splitlines()
     expected_default = [
-        f"{pubkeys['9a']} PIV 87654321:Authentication",
-        f"{pubkeys['9c']} PIV 87654321:Signature",
-        f"{pubkeys['82']} PIV 87654321:Retired(1)",
+        f"{pubkeys['9a']} 87654321:piv:9A",
+        f"{pubkeys['9c']} 87654321:piv:9C",
+        f"{pubkeys['82']} 87654321:piv:82",
     ]
     assert default_lines == expected_default, (
         f"Default slots mismatch:\nExpected: {expected_default!r}\nGot: {default_lines!r}"
@@ -45,8 +45,8 @@
     start_agent(explicit_sock, "--piv-slot 9c,9d --piv-slot 9c")
     explicit_lines = host.succeed(f"SSH_AUTH_SOCK={explicit_sock} ssh-add -L").strip().splitlines()
     expected_explicit = [
-        f"{pubkeys['9c']} PIV 87654321:Signature",
-        f"{pubkeys['9d']} PIV 87654321:KeyManagement",
+        f"{pubkeys['9c']} 87654321:piv:9C",
+        f"{pubkeys['9d']} 87654321:piv:9D",
     ]
     assert explicit_lines == expected_explicit, (
         f"Explicit slots mismatch:\nExpected: {expected_explicit!r}\nGot: {explicit_lines!r}"
@@ -70,8 +70,8 @@
     start_agent(named_sock, "--piv-slot auth,retired1")
     named_lines = host.succeed(f"SSH_AUTH_SOCK={named_sock} ssh-add -L").strip().splitlines()
     expected_named = [
-        f"{pubkeys['9a']} PIV 87654321:Authentication",
-        f"{pubkeys['82']} PIV 87654321:Retired(1)",
+        f"{pubkeys['9a']} 87654321:piv:9A",
+        f"{pubkeys['82']} 87654321:piv:82",
     ]
     assert named_lines == expected_named, (
         f"Named slots mismatch:\nExpected: {expected_named!r}\nGot: {named_lines!r}"

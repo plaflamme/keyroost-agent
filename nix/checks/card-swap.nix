@@ -176,10 +176,10 @@ in
 
     # 1. Card A baseline: list identities, authenticate PIV & OpenPGP, cache PINs
     identities_a = run_user("ssh-add -L").strip().splitlines()
-    assert any("PIV 11111111:Authentication" in l for l in identities_a), (
+    assert any("11111111:piv:9A" in l for l in identities_a), (
         f"Expected Card A PIV identity, got:\n{identities_a}"
     )
-    assert any("OpenPGP 11111111:Auth" in l for l in identities_a), (
+    assert any("00A98AC7:openpgp:AUT" in l for l in identities_a), (
         f"Expected Card A OpenPGP identity, got:\n{identities_a}"
     )
 
@@ -193,7 +193,7 @@ in
 
     count, pinentry_log = getpin_count()
     assert "SETDESC Please unlock PIV card 11111111" in pinentry_log, pinentry_log
-    assert "SETDESC Please unlock OpenPGP card 11111111" in pinentry_log, pinentry_log
+    assert "SETDESC Please unlock OpenPGP card 00A98AC7" in pinentry_log, pinentry_log
     assert count == 2, f"Expected 2 GETPIN calls for Card A, got {count}:\n{pinentry_log}"
 
     # 2. Swap to Card B while smithd stays running with Card A's keys & PINs cached
@@ -225,10 +225,10 @@ in
 
     # Listing identities now returns Card B's keys, and auth succeeds with Card B's PIN
     identities_b = run_user("ssh-add -L").strip().splitlines()
-    assert any("PIV 22222222:Authentication" in l for l in identities_b), (
+    assert any("22222222:piv:9A" in l for l in identities_b), (
         f"Expected Card B PIV identity, got:\n{identities_b}"
     )
-    assert any("OpenPGP 22222222:Auth" in l for l in identities_b), (
+    assert any("0153158E:openpgp:AUT" in l for l in identities_b), (
         f"Expected Card B OpenPGP identity, got:\n{identities_b}"
     )
 
@@ -239,7 +239,7 @@ in
 
     count, pinentry_log = getpin_count()
     assert "SETDESC Please unlock PIV card 22222222" in pinentry_log, pinentry_log
-    assert "SETDESC Please unlock OpenPGP card 22222222" in pinentry_log, pinentry_log
+    assert "SETDESC Please unlock OpenPGP card 0153158E" in pinentry_log, pinentry_log
     assert count == 4, f"Expected 4 GETPIN calls after Card B auth, got {count}:\n{pinentry_log}"
 
     # 3. Swap back to Card A: its cached PINs under serial 11111111 are still intact,

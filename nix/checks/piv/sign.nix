@@ -37,7 +37,7 @@ in
 
     # Verify ssh-add -L lists the pre-configured PIV identity
     agent_output = host.succeed(f"SSH_AUTH_SOCK={socket} ssh-add -L").strip()
-    expected_line = "${sshPubKey} PIV 87654321:Authentication"
+    expected_line = "${sshPubKey} 87654321:piv:9A"
     assert agent_output == expected_line, f"Expected:\n{expected_line!r}\nGot:\n{agent_output!r}"
 
     host.succeed("printf 'hello piv signing\n' > /tmp/payload")

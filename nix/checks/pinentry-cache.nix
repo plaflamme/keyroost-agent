@@ -87,9 +87,9 @@ in
     assert ssh_auth("${pgpAuthPubFile}") == "ok"
 
     pgp_log = read_new_log()
-    assert "SETDESC Please unlock OpenPGP card 87654321" in pgp_log, f"Missing OpenPGP SETDESC:\n{pgp_log}"
+    assert "SETDESC Please unlock OpenPGP card 05397FB1" in pgp_log, f"Missing OpenPGP SETDESC:\n{pgp_log}"
     assert "OPTION allow-external-password-cache" in pgp_log, f"Missing allow-external-password-cache:\n{pgp_log}"
-    assert "SETKEYINFO smithd-openpgp-87654321" in pgp_log, f"Missing OpenPGP SETKEYINFO:\n{pgp_log}"
+    assert "SETKEYINFO smithd-openpgp-05397FB1" in pgp_log, f"Missing OpenPGP SETKEYINFO:\n{pgp_log}"
     assert pgp_log.count("GETPIN") == 1, f"Expected 1 GETPIN for OpenPGP auth:\n{pgp_log}"
 
     # 3. Wrong PIN from external-cache-enabled prompt retries once with SETERROR

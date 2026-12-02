@@ -102,6 +102,14 @@ fn keys_to_identities(keys: Vec<OpenPgpKeyInfo>) -> Vec<(Identity, OpenPgpCached
     identities
 }
 
+fn openpgp_slot_label(slot: KeyCrt) -> &'static str {
+    match slot {
+        KeyCrt::Sign => "SIG",
+        KeyCrt::Decrypt => "DEC",
+        KeyCrt::Auth => "AUT",
+    }
+}
+
 fn key_to_identity(
     key: OpenPgpKeyInfo,
 ) -> Result<Option<(Identity, OpenPgpCachedIdentity)>, crate::Error> {
@@ -110,9 +118,10 @@ fn key_to_identity(
     };
 
     let comment = format!(
-        "OpenPGP {}:{:?}",
+        "{}:{}:{}",
         Applet::OpenPgp.format_serial(key.full_serial),
-        key.slot
+        Applet::OpenPgp.keyinfo_name(),
+        openpgp_slot_label(key.slot)
     );
 
     let identity = Identity {
@@ -408,25 +417,30 @@ mod tests {
     }
 
     #[test]
-    fn key_to_identity_formats_openpgp_serial_as_hex() {
+    fn key_to_identity_formats_openpgp_coordinates() {
         let ed25519 = AlgorithmAttributes::Ecc {
             kind: EccKind::EdDsa,
             curve: Curve::Ed25519,
             import_with_public_key: false,
         };
-        let info = OpenPgpKeyInfo {
-            slot: KeyCrt::Auth,
-            attrs: ed25519,
-            public_key: PublicKey::Ecc {
-                point: vec![0x11; 32],
-            },
-            fingerprint: [0; 20],
-            aid: vec![0xD2, 0x76, 0x00, 0x01, 0x24, 0x01],
-            serial: Some(0x0783_8362),
-            full_serial: 0x0783_8362,
-        };
-        let (identity, meta) = key_to_identity(info).unwrap().expect("expected identity");
-        assert_eq!(identity.comment, "OpenPGP 07838362:Auth");
-        assert_eq!(meta.serial, 0x0783_8362);
+        for (slot, expected_slot) in [(KeyCrt::Auth, "AUT"), (KeyCrt::Sign, "SIG")] {
+            let info = OpenPgpKeyInfo {
+                slot,
+                attrs: ed25519,
+                public_key: PublicKey::Ecc {
+                    point: vec![0x11; 32],
+                },
+                fingerprint: [0; 20],
+                aid: vec![0xD2, 0x76, 0x00, 0x01, 0x24, 0x01],
+                serial: Some(0x0783_8362),
+                full_serial: 0x0783_8362,
+            };
+            let (identity, meta) = key_to_identity(info).unwrap().expect("expected identity");
+            assert_eq!(
+                identity.comment,
+                format!("07838362:openpgp:{expected_slot}")
+            );
+            assert_eq!(meta.serial, 0x0783_8362);
+        }
     }
 }

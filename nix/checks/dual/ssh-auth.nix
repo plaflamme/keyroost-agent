@@ -65,8 +65,8 @@ in
 
     # Verify ssh-add -L lists identities from both PIV and OpenPGP applets
     identities = run_user("ssh-add -L").strip().splitlines()
-    expected_piv = "${pivPubKey} PIV 87654321:Authentication"
-    expected_pgp = "${pgpAuthPubKey} OpenPGP 87654321:Auth"
+    expected_piv = "${pivPubKey} 87654321:piv:9A"
+    expected_pgp = "${pgpAuthPubKey} 05397FB1:openpgp:AUT"
     assert expected_piv in identities, f"Missing PIV identity in:\n{identities}"
     assert expected_pgp in identities, f"Missing OpenPGP identity in:\n{identities}"
 
@@ -78,7 +78,7 @@ in
 
     pinentry_log = host.succeed("cat /tmp/pinentry-commands.log")
     assert "SETDESC Please unlock PIV card 87654321" in pinentry_log, f"Missing PIV SETDESC in pinentry log:\n{pinentry_log}"
-    assert "SETDESC Please unlock OpenPGP card 87654321" in pinentry_log, f"Missing OpenPGP SETDESC in pinentry log:\n{pinentry_log}"
+    assert "SETDESC Please unlock OpenPGP card 05397FB1" in pinentry_log, f"Missing OpenPGP SETDESC in pinentry log:\n{pinentry_log}"
     assert pinentry_log.count("GETPIN") == 3, f"Expected 3 GETPIN calls in dual-applet ephemeral mode, got:\n{pinentry_log}"
   '';
 }

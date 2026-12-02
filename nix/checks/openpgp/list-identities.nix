@@ -7,7 +7,7 @@
     keyroostctl("openpgp key generate --slot sign --algorithm rsa2048 --admin-pin env:ADMIN_PIN --yes")
 
     info = json.loads(keyroostctl("--json openpgp info"))
-    serial = int(info["serial"], 16)
+    serial = info["serial"].upper()
 
     # Start smithd in background binding to a unix socket
     socket = "/tmp/agent.sock"
@@ -20,10 +20,10 @@
 
     lines = agent_output.splitlines()
     assert len(lines) == 2, f"Expected 2 identities, got:\n{agent_output!r}"
-    assert lines[0].startswith("ssh-ed25519 ") and lines[0].endswith(f" OpenPGP {serial}:Auth"), (
+    assert lines[0].startswith("ssh-ed25519 ") and lines[0].endswith(f" {serial}:openpgp:AUT"), (
         f"Unexpected Auth identity:\n{lines[0]!r}"
     )
-    assert lines[1].startswith("ssh-rsa ") and lines[1].endswith(f" OpenPGP {serial}:Sign"), (
+    assert lines[1].startswith("ssh-rsa ") and lines[1].endswith(f" {serial}:openpgp:SIG"), (
         f"Unexpected Sign identity:\n{lines[1]!r}"
     )
   '';

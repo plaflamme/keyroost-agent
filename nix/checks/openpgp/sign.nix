@@ -32,8 +32,8 @@ in
     # Verify ssh-add -L lists the pre-configured Auth and Sign identities
     agent_output = host.succeed(f"SSH_AUTH_SOCK={socket} ssh-add -L").strip()
     expected_output = "\n".join([
-        "${authPubKey} OpenPGP 87654321:Auth",
-        "${signPubKey} OpenPGP 87654321:Sign",
+        "${authPubKey} 05397FB1:openpgp:AUT",
+        "${signPubKey} 05397FB1:openpgp:SIG",
     ])
     assert agent_output == expected_output, f"Expected:\n{expected_output!r}\nGot:\n{agent_output!r}"
 
@@ -57,7 +57,7 @@ in
 
     # Verify mockPinentry was invoked with the expected card description and GETPIN count
     pinentry_log = host.succeed("cat /tmp/pinentry-commands.log")
-    assert "SETDESC Please unlock OpenPGP card 87654321" in pinentry_log, f"Missing SETDESC in pinentry log:\n{pinentry_log}"
+    assert "SETDESC Please unlock OpenPGP card 05397FB1" in pinentry_log, f"Missing SETDESC in pinentry log:\n{pinentry_log}"
     assert pinentry_log.count("GETPIN") == 4, f"Expected 4 GETPIN calls, got:\n{pinentry_log}"
   '';
 }

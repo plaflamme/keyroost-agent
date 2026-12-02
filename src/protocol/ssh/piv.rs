@@ -17,6 +17,7 @@ use crate::{
         CardFilter, CardOperationOutcome,
         piv::{PivCard, PivKeyInfo},
     },
+    pinentry::Applet,
     protocol::ssh::backend::SshApplet,
 };
 
@@ -109,7 +110,12 @@ fn keys_to_identities(keys: Vec<PivKeyInfo>) -> Vec<(Identity, PivCachedIdentity
 
 fn key_to_identity(key: PivKeyInfo) -> Result<(Identity, PivCachedIdentity), crate::Error> {
     let credential = ssh_public_credentials(key.key_alg, key.public_key)?;
-    let comment = format!("PIV {}:{:?}", key.serial, key.slot);
+    let comment = format!(
+        "{}:{}:{:02X}",
+        Applet::Piv.format_serial(key.serial),
+        Applet::Piv.keyinfo_name(),
+        key.slot.key_ref()
+    );
     let identity = Identity {
         credential,
         comment,
@@ -213,8 +219,8 @@ fn ssh_public_credentials(
 
 #[cfg(test)]
 mod tests {
-    use super::ssh_public_credentials;
-    use keyroost_piv::{KeyAlg, PublicKey};
+    use super::{PivKeyInfo, key_to_identity, ssh_public_credentials};
+    use keyroost_piv::{KeyAlg, PublicKey, Slot};
     use ssh_agent_lib::{proto::PublicCredential, ssh_key::public::KeyData};
 
     #[test]
@@ -239,5 +245,28 @@ mod tests {
             rsa.e.as_positive_bytes(),
             Some([0x01, 0x00, 0x01].as_slice())
         );
+    }
+
+    #[test]
+    fn key_to_identity_formats_piv_coordinates() {
+        for (slot, expected_slot) in [
+            (Slot::Authentication, "9A"),
+            (Slot::Signature, "9C"),
+            (Slot::KeyManagement, "9D"),
+            (Slot::CardAuthentication, "9E"),
+            (Slot::retired(1).unwrap(), "82"),
+        ] {
+            let info = PivKeyInfo {
+                slot,
+                key_alg: KeyAlg::Ed25519,
+                public_key: PublicKey::Ecc {
+                    point: vec![0x11; 32],
+                },
+                serial: 87_654_321,
+            };
+            let (identity, meta) = key_to_identity(info).unwrap();
+            assert_eq!(identity.comment, format!("87654321:piv:{expected_slot}"));
+            assert_eq!(meta.serial, 87_654_321);
+        }
     }
 }

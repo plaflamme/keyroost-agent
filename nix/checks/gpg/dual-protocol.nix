@@ -79,8 +79,8 @@ in
     # 1. SSH: ssh-add -L triggers socket activation and lists Auth + Sign identities
     identities = run_user("ssh-add -L").strip()
     expected_identities = "\n".join([
-        "${authPubKey} OpenPGP 87654321:Auth",
-        "${signPubKey} OpenPGP 87654321:Sign",
+        "${authPubKey} 05397FB1:openpgp:AUT",
+        "${signPubKey} 05397FB1:openpgp:SIG",
     ])
     assert identities == expected_identities, (
         f"Expected:\n{expected_identities!r}\nGot:\n{identities!r}"
@@ -113,7 +113,7 @@ in
     # Verify pinentry was called twice: once for PW1_OTHER (SSH Auth, reused by GPG Decrypt)
     # and once for PW1_SIGN (GPG Sign)
     pinentry_log = host.succeed("cat /tmp/pinentry-commands.log")
-    assert "SETDESC Please unlock OpenPGP card 87654321" in pinentry_log, (
+    assert "SETDESC Please unlock OpenPGP card 05397FB1" in pinentry_log, (
         f"Missing SSH SETDESC in pinentry log:\n{pinentry_log}"
     )
     assert "Test User <test@example.com>" in pinentry_log, (
