@@ -28,10 +28,10 @@ pub(crate) struct PivCachedIdentity {
 }
 
 pub(crate) fn probe_identities(
-    reader: &str,
-    slots: Option<Vec<Slot>>,
+    reader_filter: Option<&str>,
+    slots: Option<&[Slot]>,
 ) -> Result<bool, crate::Error> {
-    let keys = PivCard::list_keys_ephemeral(reader, slots)?;
+    let keys = PivCard::list_keys_ephemeral_matching(reader_filter, slots)?;
     Ok(keys.into_iter().any(|key| key_to_identity(key).is_ok()))
 }
 
@@ -62,7 +62,7 @@ impl SshApplet for PivCard {
     async fn sign_with_meta(
         &self,
         meta: &Self::Meta,
-        check_serial: bool,
+        _check_serial: bool,
         data: &[u8],
         rsa_sig_hash: Option<HashAlg>,
     ) -> Result<CardOperationOutcome<Signature>, crate::Error> {
@@ -73,7 +73,7 @@ impl SshApplet for PivCard {
             .sign_raw(
                 meta.slot,
                 meta.key_alg,
-                check_serial.then_some(meta.serial),
+                Some(meta.serial),
                 &prepared,
                 None,
                 None,

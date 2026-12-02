@@ -7,16 +7,16 @@
 
 use std::fmt;
 #[cfg(unix)]
-use std::{
-    ptr::{self, NonNull},
-    slice,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
     aead::{Aead, Payload},
 };
+#[cfg(target_os = "linux")]
+use memmap2::Advice;
+#[cfg(unix)]
+use memmap2::MmapMut;
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -38,70 +38,48 @@ static MLOCK_WARNED: AtomicBool = AtomicBool::new(false);
 enum PrekeyBacking {
     #[cfg(unix)]
     Mmap {
-        ptr: NonNull<u8>,
+        mmap: MmapMut,
         locked: bool,
     },
     Heap(Box<[u8; PREKEY_LEN]>),
 }
 
-// SAFETY: `PrekeyBacking` exclusively owns its backing buffer (either an anonymous
-// `mmap` allocation or a heap `Box`), never aliases the pointer, and never mutates
-// the buffer after construction except in `Drop` (which has `&mut self`).
-unsafe impl Send for PrekeyBacking {}
-
-// SAFETY: Shared references (`&PrekeyBacking`) only read immutable bytes after
-// construction and perform no interior mutability.
-unsafe impl Sync for PrekeyBacking {}
-
 impl PrekeyBacking {
     #[cfg(unix)]
     fn allocate() -> Self {
-        // SAFETY: Anonymous private mapping with `fd = -1` and `offset = 0` requests
-        // `PREKEY_LEN` zero-initialized read/write bytes from the OS.
-        let raw = unsafe {
-            libc::mmap(
-                ptr::null_mut(),
-                PREKEY_LEN,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-                -1,
-                0,
-            )
+        let mmap = match MmapMut::map_anon(PREKEY_LEN) {
+            Ok(mmap) => mmap,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "failed to mmap PIN cache prekey; falling back to heap allocation"
+                );
+                return Self::Heap(Box::new([0u8; PREKEY_LEN]));
+            }
         };
 
-        if raw == libc::MAP_FAILED || raw.is_null() {
-            tracing::warn!(
-                error = %std::io::Error::last_os_error(),
-                "failed to mmap PIN cache prekey; falling back to heap allocation"
-            );
-            return Self::Heap(Box::new([0u8; PREKEY_LEN]));
-        }
-
-        let Some(ptr) = NonNull::new(raw.cast::<u8>()) else {
-            return Self::Heap(Box::new([0u8; PREKEY_LEN]));
+        let locked = match mmap.lock() {
+            Ok(()) => true,
+            Err(error) => {
+                if !MLOCK_WARNED.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(
+                        %error,
+                        "failed to mlock PIN cache prekey; continuing without memory lock"
+                    );
+                }
+                false
+            }
         };
-
-        // SAFETY: `raw` is a valid, page-aligned `mmap` allocation of `PREKEY_LEN` bytes.
-        let locked = unsafe { libc::mlock(raw, PREKEY_LEN) == 0 };
-        if !locked && !MLOCK_WARNED.swap(true, Ordering::Relaxed) {
-            tracing::warn!(
-                error = %std::io::Error::last_os_error(),
-                "failed to mlock PIN cache prekey; continuing without memory lock"
-            );
-        }
 
         #[cfg(target_os = "linux")]
-        {
-            // SAFETY: `raw` is a valid, page-aligned `mmap` allocation of `PREKEY_LEN` bytes.
-            if unsafe { libc::madvise(raw, PREKEY_LEN, libc::MADV_DONTDUMP) } != 0 {
-                tracing::warn!(
-                    error = %std::io::Error::last_os_error(),
-                    "failed to mark PIN cache prekey MADV_DONTDUMP; continuing"
-                );
-            }
+        if let Err(error) = mmap.advise(Advice::DontDump) {
+            tracing::warn!(
+                %error,
+                "failed to mark PIN cache prekey MADV_DONTDUMP; continuing"
+            );
         }
 
-        Self::Mmap { ptr, locked }
+        Self::Mmap { mmap, locked }
     }
 
     #[cfg(not(unix))]
@@ -112,11 +90,7 @@ impl PrekeyBacking {
     fn as_slice(&self) -> &[u8] {
         match self {
             #[cfg(unix)]
-            Self::Mmap { ptr, .. } => {
-                // SAFETY: `ptr` points to an initialized, owned `mmap` allocation of
-                // `PREKEY_LEN` bytes valid for the lifetime of `self`.
-                unsafe { slice::from_raw_parts(ptr.as_ptr(), PREKEY_LEN) }
-            }
+            Self::Mmap { mmap, .. } => mmap.as_ref(),
             Self::Heap(buf) => buf.as_slice(),
         }
     }
@@ -124,11 +98,7 @@ impl PrekeyBacking {
     fn as_mut_slice(&mut self) -> &mut [u8] {
         match self {
             #[cfg(unix)]
-            Self::Mmap { ptr, .. } => {
-                // SAFETY: `ptr` points to an exclusively owned, initialized `mmap`
-                // allocation of `PREKEY_LEN` bytes valid for the lifetime of `self`.
-                unsafe { slice::from_raw_parts_mut(ptr.as_ptr(), PREKEY_LEN) }
-            }
+            Self::Mmap { mmap, .. } => mmap.as_mut(),
             Self::Heap(buf) => buf.as_mut_slice(),
         }
     }
@@ -139,16 +109,10 @@ impl Drop for PrekeyBacking {
         self.as_mut_slice().zeroize();
 
         #[cfg(unix)]
-        if let Self::Mmap { ptr, locked } = *self {
-            let raw = ptr.as_ptr().cast::<libc::c_void>();
-            if locked {
-                // SAFETY: `raw` was locked with `mlock(raw, PREKEY_LEN)` during allocation
-                // and has not been unlocked yet.
-                let _ = unsafe { libc::munlock(raw, PREKEY_LEN) };
-            }
-            // SAFETY: `raw` was returned by `mmap` with length `PREKEY_LEN` and is owned
-            // exclusively by `self`.
-            let _ = unsafe { libc::munmap(raw, PREKEY_LEN) };
+        if let Self::Mmap { mmap, locked } = self
+            && *locked
+        {
+            let _ = mmap.unlock();
         }
     }
 }
@@ -177,9 +141,9 @@ impl LockedPrekey {
     /// Derives a transient 256-bit key by hashing the entire prekey with SHA-256.
     pub(super) fn derive_key(&self) -> Zeroizing<[u8; 32]> {
         let mut key = Zeroizing::new([0u8; 32]);
-        let mut digest = Sha256::digest(self.backing.as_slice());
-        key.copy_from_slice(&digest);
-        digest.as_mut_slice().zeroize();
+        Sha256::new_with_prefix(self.backing.as_slice()).finalize_into(
+            sha2::digest::generic_array::GenericArray::from_mut_slice(key.as_mut()),
+        );
         key
     }
 
@@ -234,8 +198,8 @@ fn build_aad(applet: Applet, serial: u128) -> [u8; AAD_LEN] {
 
 /// A PIN encrypted at rest in RAM using AES-256-GCM bound to `(applet, serial)`.
 pub(super) struct SealedPin {
-    nonce: [u8; NONCE_LEN],
-    ciphertext: Vec<u8>,
+    nonce: Zeroizing<[u8; NONCE_LEN]>,
+    ciphertext: Zeroizing<Vec<u8>>,
 }
 
 impl fmt::Debug for SealedPin {
@@ -243,13 +207,6 @@ impl fmt::Debug for SealedPin {
         f.debug_struct("SealedPin")
             .field("ciphertext_len", &self.ciphertext.len())
             .finish_non_exhaustive()
-    }
-}
-
-impl Drop for SealedPin {
-    fn drop(&mut self) {
-        self.nonce.zeroize();
-        self.ciphertext.zeroize();
     }
 }
 
@@ -264,41 +221,27 @@ impl SealedPin {
     ) -> Result<Self, SealError> {
         let pin_len = u16::try_from(pin.len()).map_err(|_| SealError::PinTooLong(pin.len()))?;
 
-        let mut nonce_bytes = [0u8; NONCE_LEN];
-        getrandom::getrandom(&mut nonce_bytes).map_err(SealError::Random)?;
+        let mut nonce_bytes = Zeroizing::new([0u8; NONCE_LEN]);
+        getrandom::getrandom(nonce_bytes.as_mut()).map_err(SealError::Random)?;
 
         let key = prekey.derive_key();
-        let cipher = Aes256Gcm::new_from_slice(&*key).map_err(|_| SealError::Cipher)?;
+        let cipher = Aes256Gcm::new_from_slice(key.as_slice()).map_err(|_| SealError::Cipher)?;
         let aad = build_aad(applet, serial);
-        let nonce = Nonce::from(nonce_bytes);
 
-        let ciphertext = if pin.len() <= PADDED_BLOCK_LEN - 2 {
-            let mut padded = Zeroizing::new([0u8; PADDED_BLOCK_LEN]);
-            padded[..2].copy_from_slice(&pin_len.to_be_bytes());
-            padded[2..2 + pin.len()].copy_from_slice(pin);
-            cipher
-                .encrypt(
-                    &nonce,
-                    Payload {
-                        msg: padded.as_slice(),
-                        aad: &aad,
-                    },
-                )
-                .map_err(|_| SealError::Cipher)?
-        } else {
-            let mut padded = Zeroizing::new(vec![0u8; 2 + pin.len()]);
-            padded[..2].copy_from_slice(&pin_len.to_be_bytes());
-            padded[2..].copy_from_slice(pin);
-            cipher
-                .encrypt(
-                    &nonce,
-                    Payload {
-                        msg: padded.as_slice(),
-                        aad: &aad,
-                    },
-                )
-                .map_err(|_| SealError::Cipher)?
-        };
+        let mut padded = Zeroizing::new(vec![0u8; (2 + pin.len()).max(PADDED_BLOCK_LEN)]);
+        padded[..2].copy_from_slice(&pin_len.to_be_bytes());
+        padded[2..2 + pin.len()].copy_from_slice(pin);
+
+        let ciphertext = cipher
+            .encrypt(
+                Nonce::from_slice(nonce_bytes.as_slice()),
+                Payload {
+                    msg: padded.as_slice(),
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| SealError::Cipher)?
+            .into();
 
         drop(cipher);
         drop(key);
@@ -318,14 +261,13 @@ impl SealedPin {
         serial: u128,
     ) -> Option<Zeroizing<Vec<u8>>> {
         let key = prekey.derive_key();
-        let cipher = Aes256Gcm::new_from_slice(&*key).ok()?;
+        let cipher = Aes256Gcm::new_from_slice(key.as_slice()).ok()?;
         let aad = build_aad(applet, serial);
-        let nonce = Nonce::from(self.nonce);
 
         let decrypted = Zeroizing::new(
             cipher
                 .decrypt(
-                    &nonce,
+                    Nonce::from_slice(self.nonce.as_slice()),
                     Payload {
                         msg: self.ciphertext.as_slice(),
                         aad: &aad,
