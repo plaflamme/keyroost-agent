@@ -28,6 +28,7 @@ use crate::pinentry::Applet;
 pub(super) const PADDED_BLOCK_LEN: usize = 128;
 
 const NONCE_LEN: usize = 12;
+#[cfg(any(target_os = "linux", test))]
 const TAG_LEN: usize = 16;
 const AAD_DOMAIN: &[u8; 24] = b"smith-agent-pin-cache-v1";
 const AAD_LEN: usize = AAD_DOMAIN.len() + 1 + 16;
