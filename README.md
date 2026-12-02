@@ -115,8 +115,8 @@ PIN caching stores your smart card PIN between operations so you do not have to 
 
 - **`memory`**: to mitigate exfiltration, `smithd` uses several approaches
     - **ttl**: configurable sliding TTL (`--pin-cache-ttl`, default `10m`) and an optional maximum lifetime (`--pin-cache-max-ttl`, `0` disables).
-    - **encryption**: cached PINs are stored encrypted in RAM with AES-256-GCM using an ephemeral 16 KiB prekey held in locked (`mlock`), non-dumpable (`MADV_DONTDUMP` on Linux) memory. 
-    - PINs are decrypted only transiently during card verification, and the prekey is wiped and discarded whenever the cache is empty.
+    - **encryption**: cached PINs are stored encrypted in RAM with AES-256-GCM. On Linux, the ephemeral key is held in kernel memory via `AF_ALG` (`gcm(aes)`) so `smithd` can encrypt and decrypt without ever reading the key back; on other platforms (or if `AF_ALG` is unavailable), `smithd` falls back to an ephemeral 16 KiB prekey held in best-effort locked (`mlock`), non-dumpable (`MADV_DONTDUMP` on Linux) memory.
+    - PINs are decrypted only transiently during card verification, and the seal key is wiped and discarded whenever the cache is empty.
     - **core dumps**: `smithd` also disables core dumps (`RLIMIT_CORE=0` on Unix) and sets `PR_SET_DUMPABLE=0` on Linux to block core dumps and non-root `ptrace`.
 - **`pinentry`**: Passes `allow-external-password-cache` to `pinentry`. Note that this means that any user process can read the pin through the OS keyring. It also means the pin is written to disk. Although convenient, this is the least secure option for handling your PINs.
 - **PIV `PinPolicy::Always`**: Slots with `Always` always prompt through `pinentry` and never use a cache.
