@@ -3,6 +3,51 @@ use std::sync::{Arc, Mutex};
 
 use keyroost_transport::{Session, TransportError};
 
+/// Error returned when an operation targets a specific card serial that conflicts
+/// with a configured [`CardFilter::serial`] pin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SerialMismatch;
+
+/// Filter criteria used to select matching PC/SC readers and smart cards.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CardFilter {
+    /// Optional case-insensitive PC/SC reader name substring filter.
+    pub(crate) reader_filter: Option<String>,
+    /// Optional smart-card serial number to pin operations to.
+    pub(crate) serial: Option<u128>,
+}
+
+impl CardFilter {
+    pub(crate) fn new(reader_filter: Option<String>, serial: Option<u128>) -> Self {
+        Self {
+            reader_filter,
+            serial,
+        }
+    }
+
+    pub(super) fn matches_reader(&self, reader_name: &str) -> bool {
+        matches_reader_filter(reader_name, self.reader_filter.as_deref())
+    }
+
+    pub(super) fn matches_serial(&self, serial: u128) -> bool {
+        self.serial.is_none_or(|pinned| serial == pinned)
+    }
+
+    /// Combine this filter's optional pinned serial with a per-operation `expected` serial.
+    ///
+    /// Returns `Err(SerialMismatch)` if both are set to different values.
+    pub(super) fn resolve_expected_serial(
+        &self,
+        expected: Option<u128>,
+    ) -> Result<Option<u128>, SerialMismatch> {
+        match (self.serial, expected) {
+            (Some(pinned), Some(exp)) if pinned != exp => Err(SerialMismatch),
+            (Some(pinned), _) | (None, Some(pinned)) => Ok(Some(pinned)),
+            (None, None) => Ok(None),
+        }
+    }
+}
+
 /// Returns `true` when `reader_name` matches the optional case-insensitive substring `filter`.
 pub(super) fn matches_reader_filter(reader_name: &str, filter: Option<&str>) -> bool {
     match filter {
@@ -103,7 +148,29 @@ impl SerialReaderMap {
 
 #[cfg(test)]
 mod tests {
-    use super::{ReaderDiscovery, SerialReaderMap, matches_reader_filter};
+    use super::{
+        CardFilter, ReaderDiscovery, SerialMismatch, SerialReaderMap, matches_reader_filter,
+    };
+
+    #[test]
+    fn card_filter_resolves_expected_serial_and_detects_mismatch() {
+        let unpinned = CardFilter::default();
+        assert_eq!(unpinned.resolve_expected_serial(None), Ok(None));
+        assert_eq!(unpinned.resolve_expected_serial(Some(42)), Ok(Some(42)));
+        assert!(unpinned.matches_serial(42));
+
+        let pinned = CardFilter::new(Some("yubikey".to_owned()), Some(42));
+        assert_eq!(pinned.resolve_expected_serial(None), Ok(Some(42)));
+        assert_eq!(pinned.resolve_expected_serial(Some(42)), Ok(Some(42)));
+        assert_eq!(
+            pinned.resolve_expected_serial(Some(99)),
+            Err(SerialMismatch)
+        );
+        assert!(pinned.matches_serial(42));
+        assert!(!pinned.matches_serial(99));
+        assert!(pinned.matches_reader("Yubico YubiKey CCID 00 00"));
+        assert!(!pinned.matches_reader("Other Reader 00 00"));
+    }
 
     struct StaticDiscovery(Vec<String>);
 

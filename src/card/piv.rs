@@ -8,10 +8,8 @@ use tokio::sync::oneshot;
 use crate::{
     ConnectionMode,
     card::{
-        CardOperationOutcome,
-        discovery::{
-            ReaderDiscovery, SerialReaderMap, SystemReaderDiscovery, matches_reader_filter,
-        },
+        CardFilter, CardOperationOutcome,
+        discovery::{ReaderDiscovery, SerialReaderMap, SystemReaderDiscovery},
         pool::{ReaderPool, route_by_serial},
     },
     pinentry::{Applet, PinProvider, PinRequest, PinVerifyResult, PinentryEnv},
@@ -372,7 +370,7 @@ impl PivSessionOpener for SystemPivOpener {
 
 #[derive(Clone)]
 pub(crate) struct PivCard {
-    reader_filter: Option<String>,
+    filter: CardFilter,
     config: PivConfig,
     backend: PivBackend,
     serial_map: SerialReaderMap,
@@ -550,13 +548,13 @@ fn execute_piv_request(
 
 impl PivCard {
     pub(crate) fn new(
-        reader_filter: Option<String>,
+        filter: CardFilter,
         slots: Option<Vec<Slot>>,
         pin_provider: Arc<dyn PinProvider>,
         connection_mode: ConnectionMode,
     ) -> Self {
         Self::with_opener(
-            reader_filter,
+            filter,
             slots,
             pin_provider,
             connection_mode,
@@ -565,7 +563,7 @@ impl PivCard {
     }
 
     fn with_opener(
-        reader_filter: Option<String>,
+        filter: CardFilter,
         slots: Option<Vec<Slot>>,
         pin_provider: Arc<dyn PinProvider>,
         connection_mode: ConnectionMode,
@@ -582,7 +580,7 @@ impl PivCard {
         };
 
         Self {
-            reader_filter,
+            filter,
             config: PivConfig {
                 slots,
                 pin_provider,
@@ -603,33 +601,37 @@ impl PivCard {
         self.opener.clear_session_states();
     }
 
-    pub(crate) fn list_keys_ephemeral(
+    fn list_keys_ephemeral_on_reader(
         reader: &str,
-        slots: Option<Vec<Slot>>,
+        filter: &CardFilter,
+        slots: &[Slot],
     ) -> Result<Vec<PivKeyInfo>, crate::Error> {
-        let slots = match slots {
-            Some(slots) => dedup_slots(slots),
-            None => default_slots(),
-        };
         let otp_serial = probe_yubikey_otp_serial(reader);
         PivSession::with_transaction(reader, |session| {
             let serial = resolve_piv_serial(&session.status()?, otp_serial)?;
+            if !filter.matches_serial(serial) {
+                return Ok(Vec::new());
+            }
             let mut bound = BoundPivSession {
                 session,
                 otp_fallback: otp_serial,
             };
-            list_keys_in_session(&slots, &mut bound, serial)
+            list_keys_in_session(slots, &mut bound, serial)
         })
     }
 
-    pub(crate) fn list_keys_ephemeral_matching(
-        reader_filter: Option<&str>,
+    pub(crate) fn list_keys_ephemeral(
+        filter: &CardFilter,
         slots: Option<&[Slot]>,
     ) -> Result<Vec<PivKeyInfo>, crate::Error> {
-        let readers = SystemReaderDiscovery.matching_readers(reader_filter)?;
+        let slots = match slots {
+            Some(slots) => dedup_slots(slots.to_vec()),
+            None => default_slots(),
+        };
+        let readers = SystemReaderDiscovery.matching_readers(filter.reader_filter.as_deref())?;
         let mut all_keys = Vec::new();
         for reader in readers {
-            match Self::list_keys_ephemeral(&reader, slots.map(<[Slot]>::to_vec)) {
+            match Self::list_keys_ephemeral_on_reader(&reader, filter, &slots) {
                 Ok(keys) => all_keys.extend(keys),
                 Err(err) if is_piv_skippable_error(&err) => {
                     tracing::debug!(reader = %reader, "skipping reader during PIV probe: {err}");
@@ -642,22 +644,37 @@ impl PivCard {
         Ok(all_keys)
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn probe_identities(
-        reader: &str,
-        slots: Option<Vec<Slot>>,
-    ) -> Result<bool, crate::Error> {
-        Self::list_keys_ephemeral(reader, slots).map(|keys| !keys.is_empty())
+    pub(crate) fn probe_card_matching(filter: &CardFilter) -> Result<bool, crate::Error> {
+        let readers = SystemReaderDiscovery.matching_readers(filter.reader_filter.as_deref())?;
+        for reader in readers {
+            let otp_serial = probe_yubikey_otp_serial(&reader);
+            match PivSession::with_transaction(&reader, |session| {
+                resolve_piv_serial(&session.status()?, otp_serial)
+            }) {
+                Ok(serial) => {
+                    if filter.matches_serial(serial) {
+                        return Ok(true);
+                    }
+                }
+                Err(err) if is_piv_skippable_error(&err) => {
+                    tracing::debug!(reader = %reader, "skipping reader during PIV presence probe: {err}");
+                }
+                Err(err) => {
+                    tracing::warn!(reader = %reader, "failed to probe PIV reader: {err}");
+                }
+            }
+        }
+        Ok(false)
     }
 
     async fn matching_readers(&self) -> Result<Vec<String>, crate::Error> {
         let opener = Arc::clone(&self.opener);
-        let filter = self.reader_filter.clone();
+        let filter = self.filter.clone();
         tokio::task::spawn_blocking(move || {
             let readers = opener.list_readers()?;
             Ok(readers
                 .into_iter()
-                .filter(|name| matches_reader_filter(name, filter.as_deref()))
+                .filter(|name| filter.matches_reader(name))
                 .collect())
         })
         .await
@@ -727,7 +744,9 @@ impl PivCard {
             {
                 Ok((serial, PivResponse::Keys(keys))) => {
                     self.serial_map.record(serial, &reader);
-                    all_keys.extend(keys);
+                    if self.filter.matches_serial(serial) {
+                        all_keys.extend(keys);
+                    }
                 }
                 Ok((_, PivResponse::Signed(_))) => {
                     return Err(crate::Error::Other("unexpected PIV worker response".into()));
@@ -787,9 +806,12 @@ impl PivCard {
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
     ) -> Result<CardOperationOutcome<Vec<u8>>, crate::Error> {
+        let Ok(effective_serial) = self.filter.resolve_expected_serial(expected_serial) else {
+            return Ok(CardOperationOutcome::NotFound);
+        };
         route_by_serial(
             &self.serial_map,
-            expected_serial,
+            effective_serial,
             is_piv_skippable_error,
             || self.matching_readers(),
             |reader| async move {
@@ -797,7 +819,7 @@ impl PivCard {
                     &reader,
                     slot,
                     key_alg,
-                    expected_serial,
+                    effective_serial,
                     prepared,
                     prompt_desc,
                     prompt_env,
@@ -1128,7 +1150,7 @@ mod tests {
     #[test]
     fn piv_card_new_defaults_and_deduplicates_explicit_slots() {
         let default_card = PivCard::new(
-            Some("reader".to_owned()),
+            super::CardFilter::new(Some("reader".to_owned()), None),
             None,
             Arc::new(DirectPinProvider::new(SystemPinentry::default())),
             ConnectionMode::Ephemeral,
@@ -1138,7 +1160,7 @@ mod tests {
         assert_eq!(default_card.config.slots.len(), 23);
 
         let custom_card = PivCard::new(
-            Some("reader".to_owned()),
+            super::CardFilter::new(Some("reader".to_owned()), None),
             Some(vec![
                 Slot::Signature,
                 Slot::KeyManagement,
@@ -2532,7 +2554,7 @@ mod tests {
         ]));
 
         let card = PivCard::with_opener(
-            Some("yubikey".to_owned()),
+            super::CardFilter::new(Some("yubikey".to_owned()), None),
             Some(vec![Slot::Authentication]),
             Arc::new(DirectPinProvider::new(MockPinentry::new(Some("123456")))),
             ConnectionMode::Ephemeral,
@@ -2556,7 +2578,7 @@ mod tests {
         ]));
 
         let card = PivCard::with_opener(
-            None,
+            super::CardFilter::default(),
             Some(vec![Slot::Authentication]),
             Arc::new(DirectPinProvider::new(MockPinentry::new(Some("123456")))),
             ConnectionMode::Ephemeral,
@@ -2632,7 +2654,7 @@ mod tests {
         pin_provider.seed_pin(Applet::Piv, 2002, secret("222222"));
 
         let card = PivCard::with_opener(
-            None,
+            super::CardFilter::default(),
             Some(vec![Slot::Authentication]),
             Arc::clone(&pin_provider) as Arc<dyn crate::pinentry::PinProvider>,
             ConnectionMode::Ephemeral,
@@ -2675,7 +2697,7 @@ mod tests {
         ]));
 
         let card = PivCard::with_opener(
-            None,
+            super::CardFilter::default(),
             Some(vec![Slot::Authentication]),
             Arc::new(DirectPinProvider::new(MockPinentry::new(Some("123456")))),
             ConnectionMode::Persistent,
@@ -2725,5 +2747,88 @@ mod tests {
         let _ = card.list_keys().await.unwrap();
         assert_eq!(opener.open_count("Yubico YubiKey CCID 00 00"), 2);
         assert_eq!(opener.open_count("Yubico YubiKey CCID 01 00"), 2);
+    }
+
+    #[tokio::test]
+    async fn pinned_serial_filters_keys_rejects_other_cards_and_follows_drift() {
+        let entry_a = mock_piv_entry(1001, 0x11, 0xAA);
+        let entry_b = mock_piv_entry(2002, 0x22, 0xBB);
+        let opener = Arc::new(MockPivOpener::new(vec![
+            ("Yubico YubiKey CCID 00 00".to_owned(), entry_a.clone()),
+            ("Yubico YubiKey CCID 01 00".to_owned(), entry_b.clone()),
+        ]));
+
+        let pin_provider = Arc::new(DirectPinProvider::new(MockPinentry::new(Some("123456"))));
+        let card = PivCard::with_opener(
+            super::CardFilter::new(None, Some(2002)),
+            Some(vec![Slot::Authentication]),
+            Arc::clone(&pin_provider) as Arc<dyn crate::pinentry::PinProvider>,
+            ConnectionMode::Ephemeral,
+            Arc::clone(&opener) as Arc<dyn super::PivSessionOpener>,
+        );
+
+        // Only keys from pinned serial 2002 are exposed.
+        let keys = card.list_keys().await.unwrap();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].serial, 2002);
+
+        // Explicitly targeting non-pinned serial 1001 returns NotFound without touching pinentry.
+        let mismatch = card
+            .sign_raw(
+                Slot::Authentication,
+                KeyAlg::Ed25519,
+                Some(1001),
+                b"msg",
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(mismatch, CardOperationOutcome::NotFound);
+        assert_eq!(pin_provider.pinentry().prompts(), 0);
+        assert_eq!(opener.verify_calls(), Vec::<(String, u128)>::new());
+
+        // Moving pinned card 2002 to reader 02 00 still works (even with expected_serial = None).
+        opener.set_readers(vec![
+            ("Yubico YubiKey CCID 00 00".to_owned(), entry_a.clone()),
+            ("Yubico YubiKey CCID 02 00".to_owned(), entry_b),
+        ]);
+        let signed = card
+            .sign_raw(
+                Slot::Authentication,
+                KeyAlg::Ed25519,
+                None,
+                b"msg",
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(signed, CardOperationOutcome::Completed(vec![0xBB; 64]));
+        assert_eq!(
+            opener.sign_calls(),
+            vec![("Yubico YubiKey CCID 02 00".to_owned(), 2002)]
+        );
+
+        // Unplugging pinned card 2002 leaves only 1001: list_keys is empty and sign_raw(None)
+        // returns NotFound without prompting or verifying PIN on 1001.
+        opener.set_readers(vec![("Yubico YubiKey CCID 00 00".to_owned(), entry_a)]);
+        let prompts_before = pin_provider.pinentry().prompts();
+        let verifies_before = opener.verify_calls().len();
+        assert!(card.list_keys().await.unwrap().is_empty());
+        let missing = card
+            .sign_raw(
+                Slot::Authentication,
+                KeyAlg::Ed25519,
+                None,
+                b"msg2",
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing, CardOperationOutcome::NotFound);
+        assert_eq!(pin_provider.pinentry().prompts(), prompts_before);
+        assert_eq!(opener.verify_calls().len(), verifies_before);
     }
 }
