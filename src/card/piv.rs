@@ -50,11 +50,19 @@ fn resolve_piv_serial(
         return Ok(serial);
     }
 
-    if status.applet_fingerprint == AppletFingerprint::YubiKey
-        && let Some(serial) = otp_fallback
+    // `keyroost-piv` 0.14 classifies YubiKey 4 (firmware 4.x) as `Generic`
+    // because its ATR historical bytes do not match `"yubikey"`. Since
+    // `otp_fallback` is already gated on a YubiKey reader name and a
+    // successful YubiKey OTP applet query, accept it for both `YubiKey` and
+    // `Generic` fingerprints while still rejecting known non-YubiKey cards.
+    if matches!(
+        status.applet_fingerprint,
+        AppletFingerprint::YubiKey | AppletFingerprint::Generic
+    ) && let Some(serial) = otp_fallback
     {
         tracing::debug!(
             serial,
+            fingerprint = ?status.applet_fingerprint,
             "resolved PIV card serial from YubiKey OTP applet fallback"
         );
         return Ok(serial);
@@ -2287,8 +2295,21 @@ mod tests {
     }
 
     #[test]
+    fn resolve_piv_serial_uses_otp_fallback_for_generic_yubikey4() {
+        let mut status = super::PivStatus::default();
+        status.applet_fingerprint = super::AppletFingerprint::Generic;
+        status.version = Some(vec![4, 3, 7]);
+
+        assert_eq!(
+            super::resolve_piv_serial(&status, Some(16_909_060)).unwrap(),
+            16_909_060
+        );
+    }
+
+    #[test]
     fn resolve_piv_serial_rejects_otp_fallback_for_non_yubikey() {
-        let status = super::PivStatus::default();
+        let mut status = super::PivStatus::default();
+        status.applet_fingerprint = super::AppletFingerprint::Token2;
         let err = super::resolve_piv_serial(&status, Some(16_909_060)).unwrap_err();
         assert!(
             err.to_string().contains("did not report a serial number"),
