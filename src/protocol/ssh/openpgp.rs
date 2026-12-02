@@ -14,6 +14,7 @@ use crate::{
         CardFilter, CardOperationOutcome,
         openpgp::{OpenPgpCard, OpenPgpKeyInfo},
     },
+    pinentry::Applet,
     protocol::ssh::backend::SshApplet,
 };
 
@@ -108,7 +109,11 @@ fn key_to_identity(
         return Ok(None);
     };
 
-    let comment = format!("OpenPGP {}:{:?}", key.full_serial, key.slot);
+    let comment = format!(
+        "OpenPGP {}:{:?}",
+        Applet::OpenPgp.format_serial(key.full_serial),
+        key.slot
+    );
 
     let identity = Identity {
         credential,
@@ -273,7 +278,10 @@ fn encode_signature(
 
 #[cfg(test)]
 mod tests {
-    use super::{encode_signature, prepare_sign_input, ssh_public_credentials};
+    use super::{
+        KeyCrt, OpenPgpKeyInfo, encode_signature, key_to_identity, prepare_sign_input,
+        ssh_public_credentials,
+    };
     use keyroost_openpgp::{
         AlgorithmAttributes, Curve, EccKind, PublicKey, RsaAttributes, RsaImportFormat,
     };
@@ -397,5 +405,28 @@ mod tests {
             rsa.e.as_positive_bytes(),
             Some([0x01, 0x00, 0x01].as_slice())
         );
+    }
+
+    #[test]
+    fn key_to_identity_formats_openpgp_serial_as_hex() {
+        let ed25519 = AlgorithmAttributes::Ecc {
+            kind: EccKind::EdDsa,
+            curve: Curve::Ed25519,
+            import_with_public_key: false,
+        };
+        let info = OpenPgpKeyInfo {
+            slot: KeyCrt::Auth,
+            attrs: ed25519,
+            public_key: PublicKey::Ecc {
+                point: vec![0x11; 32],
+            },
+            fingerprint: [0; 20],
+            aid: vec![0xD2, 0x76, 0x00, 0x01, 0x24, 0x01],
+            serial: Some(0x0783_8362),
+            full_serial: 0x0783_8362,
+        };
+        let (identity, meta) = key_to_identity(info).unwrap().expect("expected identity");
+        assert_eq!(identity.comment, "OpenPGP 07838362:Auth");
+        assert_eq!(meta.serial, 0x0783_8362);
     }
 }

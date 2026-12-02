@@ -23,6 +23,13 @@ impl Applet {
             Self::OpenPgp => "openpgp",
         }
     }
+
+    pub(crate) fn format_serial(self, serial: u128) -> String {
+        match self {
+            Self::Piv => serial.to_string(),
+            Self::OpenPgp => format!("{serial:08X}"),
+        }
+    }
 }
 
 impl Display for Applet {
@@ -394,9 +401,10 @@ fn interact_assuan(
             }
         }
 
+        let formatted_serial = applet.format_serial(serial);
         let description = match options.description {
             Some(desc) => Cow::Borrowed(desc),
-            None => Cow::Owned(format!("Please unlock {applet} card {serial}")),
+            None => Cow::Owned(format!("Please unlock {applet} card {formatted_serial}")),
         };
         expect_ok(
             reader,
@@ -419,7 +427,7 @@ fn interact_assuan(
             {
                 tracing::debug!("pinentry rejected allow-external-password-cache: {message}");
             }
-            let keyinfo = format!("smithd-{}-{serial}", applet.keyinfo_name());
+            let keyinfo = format!("smithd-{}-{formatted_serial}", applet.keyinfo_name());
             if let AssuanResponse::Err { message, .. } = send_command(
                 reader,
                 writer,
@@ -554,8 +562,8 @@ mod tests {
             ),
             (
                 Applet::OpenPgp,
-                "SETDESC Please unlock OpenPGP card 87654321",
-                "SETKEYINFO smithd-openpgp-87654321",
+                "SETDESC Please unlock OpenPGP card 05397FB1",
+                "SETKEYINFO smithd-openpgp-05397FB1",
             ),
         ] {
             let responses = concat!(
@@ -632,7 +640,7 @@ mod tests {
         assert_eq!(
             commands,
             vec![
-                "SETDESC Please unlock OpenPGP card 42",
+                "SETDESC Please unlock OpenPGP card 0000002A",
                 "SETPROMPT PIN",
                 "GETPIN",
                 "BYE",
@@ -1048,5 +1056,13 @@ mod tests {
         assert!(err.to_string().contains("wrong"));
         assert_eq!(provider.pinentry().calls().len(), 1);
         assert!(!provider.pinentry().calls()[0].allow_external_cache);
+    }
+
+    #[test]
+    fn format_serial_uses_decimal_for_piv_and_8_digit_hex_for_openpgp() {
+        assert_eq!(Applet::Piv.format_serial(126_059_362), "126059362");
+        assert_eq!(Applet::OpenPgp.format_serial(0x0783_8362), "07838362");
+        assert_eq!(Applet::OpenPgp.format_serial(0xDEAD_BEEF), "DEADBEEF");
+        assert_eq!(Applet::OpenPgp.format_serial(42), "0000002A");
     }
 }
