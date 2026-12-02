@@ -6,10 +6,8 @@ use keyroost_transport::{OpenPgpSession, OpenPgpStatus, TransportError};
 use crate::{
     ConnectionMode,
     card::{
-        CardOperationOutcome,
-        discovery::{
-            ReaderDiscovery, SerialReaderMap, SystemReaderDiscovery, matches_reader_filter,
-        },
+        CardFilter, CardOperationOutcome,
+        discovery::{ReaderDiscovery, SerialReaderMap, SystemReaderDiscovery},
         pool::{ReaderPool, route_by_serial},
     },
     pinentry::{Applet, PinProvider, PinRequest, PinVerifyResult, PinentryEnv},
@@ -232,7 +230,7 @@ enum OpenPgpBackend {
 
 #[derive(Clone)]
 pub(crate) struct OpenPgpCard {
-    reader_filter: Option<String>,
+    filter: CardFilter,
     pin_provider: Arc<dyn PinProvider>,
     backend: OpenPgpBackend,
     serial_map: SerialReaderMap,
@@ -241,12 +239,12 @@ pub(crate) struct OpenPgpCard {
 
 impl OpenPgpCard {
     pub(crate) fn new(
-        reader_filter: Option<String>,
+        filter: CardFilter,
         pin_provider: Arc<dyn PinProvider>,
         connection_mode: ConnectionMode,
     ) -> Self {
         Self::with_opener(
-            reader_filter,
+            filter,
             pin_provider,
             connection_mode,
             Arc::new(SystemOpenPgpOpener),
@@ -254,7 +252,7 @@ impl OpenPgpCard {
     }
 
     fn with_opener(
-        reader_filter: Option<String>,
+        filter: CardFilter,
         pin_provider: Arc<dyn PinProvider>,
         connection_mode: ConnectionMode,
         opener: Arc<dyn OpenPgpSessionOpener>,
@@ -265,7 +263,7 @@ impl OpenPgpCard {
         };
 
         Self {
-            reader_filter,
+            filter,
             pin_provider,
             backend,
             serial_map: SerialReaderMap::new(),
@@ -300,24 +298,28 @@ impl OpenPgpCard {
         let _ = tokio::task::spawn_blocking(move || card.disconnect_reader_sync(&reader)).await;
     }
 
-    pub(crate) fn list_keys_ephemeral(
+    fn list_keys_ephemeral_on_reader(
         reader: &str,
+        filter: &CardFilter,
         slots: &[KeyCrt],
     ) -> Result<Vec<OpenPgpKeyInfo>, crate::Error> {
         let mut session = OpenPgpSession::open(reader)?;
         let status = session.status()?;
         let status_view = OpenPgpStatusView::try_from(&status)?;
+        if !filter.matches_serial(status_view.full_serial) {
+            return Ok(Vec::new());
+        }
         list_keys_in_session(&mut session, &status_view, slots)
     }
 
-    pub(crate) fn list_keys_ephemeral_matching(
-        reader_filter: Option<&str>,
+    pub(crate) fn list_keys_ephemeral(
+        filter: &CardFilter,
         slots: &[KeyCrt],
     ) -> Result<Vec<OpenPgpKeyInfo>, crate::Error> {
-        let readers = SystemReaderDiscovery.matching_readers(reader_filter)?;
+        let readers = SystemReaderDiscovery.matching_readers(filter.reader_filter.as_deref())?;
         let mut all_keys = Vec::new();
         for reader in readers {
-            match Self::list_keys_ephemeral(&reader, slots) {
+            match Self::list_keys_ephemeral_on_reader(&reader, filter, slots) {
                 Ok(keys) => all_keys.extend(keys),
                 Err(err) if is_openpgp_skippable_error(&err) => {
                     tracing::debug!(
@@ -333,11 +335,36 @@ impl OpenPgpCard {
         Ok(all_keys)
     }
 
-    pub(crate) fn probe_keys(
-        reader_filter: Option<&str>,
-        slots: &[KeyCrt],
-    ) -> Result<bool, crate::Error> {
-        Self::list_keys_ephemeral_matching(reader_filter, slots).map(|keys| !keys.is_empty())
+    pub(crate) fn probe_card_matching(filter: &CardFilter) -> Result<bool, crate::Error> {
+        let readers = SystemReaderDiscovery.matching_readers(filter.reader_filter.as_deref())?;
+        for reader in readers {
+            match OpenPgpSession::open(&reader)
+                .map_err(crate::Error::from)
+                .and_then(|mut session| {
+                    let status = session.status()?;
+                    resolve_openpgp_serial(&status)
+                }) {
+                Ok(serial) => {
+                    if filter.matches_serial(serial) {
+                        return Ok(true);
+                    }
+                }
+                Err(err) if is_openpgp_skippable_error(&err) => {
+                    tracing::debug!(
+                        reader = %reader,
+                        "skipping reader during OpenPGP presence probe: {err}"
+                    );
+                }
+                Err(err) => {
+                    tracing::warn!(reader = %reader, "failed to probe OpenPGP reader: {err}");
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn probe_keys(filter: &CardFilter, slots: &[KeyCrt]) -> Result<bool, crate::Error> {
+        Self::list_keys_ephemeral(filter, slots).map(|keys| !keys.is_empty())
     }
 
     fn matching_readers_sync(&self) -> Result<Vec<String>, crate::Error> {
@@ -345,7 +372,7 @@ impl OpenPgpCard {
             .opener
             .list_readers()?
             .into_iter()
-            .filter(|name| matches_reader_filter(name, self.reader_filter.as_deref()))
+            .filter(|name| self.filter.matches_reader(name))
             .collect())
     }
 
@@ -392,10 +419,13 @@ impl OpenPgpCard {
             + Sync
             + 'static,
     {
+        let Ok(effective_serial) = self.filter.resolve_expected_serial(expected_serial) else {
+            return Ok(CardOperationOutcome::NotFound);
+        };
         let op = Arc::new(op);
         route_by_serial(
             &self.serial_map,
-            expected_serial,
+            effective_serial,
             is_openpgp_skippable_error,
             || self.matching_readers(),
             |reader| {
@@ -404,7 +434,7 @@ impl OpenPgpCard {
                 async move {
                     tokio::task::spawn_blocking(move || {
                         card.with_reader_session(&reader, |session, status| {
-                            let outcome = op(session, status.full_serial, expected_serial)?;
+                            let outcome = op(session, status.full_serial, effective_serial)?;
                             Ok((status.full_serial, outcome))
                         })
                     })
@@ -427,7 +457,9 @@ impl OpenPgpCard {
                 match card.with_reader_session(&reader, |_session, status| Ok(status.clone())) {
                     Ok(status) => {
                         card.serial_map.record(status.full_serial, &reader);
-                        return Ok(status);
+                        if card.filter.matches_serial(status.full_serial) {
+                            return Ok(status);
+                        }
                     }
                     Err(err) if is_openpgp_skippable_error(&err) => {
                         tracing::debug!(
@@ -469,7 +501,9 @@ impl OpenPgpCard {
                 }) {
                     Ok((serial, keys)) => {
                         card.serial_map.record(serial, &reader);
-                        all_keys.extend(keys);
+                        if card.filter.matches_serial(serial) {
+                            all_keys.extend(keys);
+                        }
                     }
                     Err(err) if is_openpgp_skippable_error(&err) => {
                         tracing::debug!(
@@ -2186,7 +2220,7 @@ mod tests {
         ]));
 
         let card = super::OpenPgpCard::with_opener(
-            Some("yubikey".to_owned()),
+            super::CardFilter::new(Some("yubikey".to_owned()), None),
             Arc::new(DirectPinProvider::new(MockPinentry::new(Some("123456")))),
             crate::ConnectionMode::Ephemeral,
             Arc::clone(&opener) as Arc<dyn super::OpenPgpSessionOpener>,
@@ -2219,7 +2253,7 @@ mod tests {
         ]));
 
         let card = super::OpenPgpCard::with_opener(
-            None,
+            super::CardFilter::default(),
             Arc::new(DirectPinProvider::new(MockPinentry::new(Some("123456")))),
             crate::ConnectionMode::Ephemeral,
             Arc::clone(&opener) as Arc<dyn super::OpenPgpSessionOpener>,
@@ -2279,7 +2313,7 @@ mod tests {
         pin_provider.seed_pin(Applet::OpenPgp, 0x2002, secret("222222"));
 
         let card = super::OpenPgpCard::with_opener(
-            None,
+            super::CardFilter::default(),
             Arc::clone(&pin_provider) as Arc<dyn crate::pinentry::PinProvider>,
             crate::ConnectionMode::Ephemeral,
             Arc::clone(&opener) as Arc<dyn super::OpenPgpSessionOpener>,
@@ -2314,7 +2348,7 @@ mod tests {
         ]));
 
         let card = super::OpenPgpCard::with_opener(
-            None,
+            super::CardFilter::default(),
             Arc::new(DirectPinProvider::new(MockPinentry::new(Some("123456")))),
             crate::ConnectionMode::Persistent,
             Arc::clone(&opener) as Arc<dyn super::OpenPgpSessionOpener>,
@@ -2348,5 +2382,73 @@ mod tests {
         let _ = card.list_keys(&[KeyCrt::Auth]).await.unwrap();
         assert_eq!(opener.open_count("Yubico YubiKey CCID 00 00"), 2);
         assert_eq!(opener.open_count("Yubico YubiKey CCID 01 00"), 2);
+    }
+
+    #[tokio::test]
+    async fn pinned_serial_filters_keys_status_and_operations_and_follows_drift() {
+        let entry_a = mock_openpgp_entry(0x1001, 0x10, 0xAA, 0x1A);
+        let entry_b = mock_openpgp_entry(0x2002, 0x20, 0xBB, 0x2B);
+        let opener = Arc::new(MockOpenPgpOpener::new(vec![
+            ("Yubico YubiKey CCID 00 00".to_owned(), entry_a.clone()),
+            ("Yubico YubiKey CCID 01 00".to_owned(), entry_b.clone()),
+        ]));
+
+        let pin_provider = Arc::new(DirectPinProvider::new(MockPinentry::new(Some("123456"))));
+        let card = super::OpenPgpCard::with_opener(
+            super::CardFilter::new(None, Some(0x2002)),
+            Arc::clone(&pin_provider) as Arc<dyn crate::pinentry::PinProvider>,
+            crate::ConnectionMode::Ephemeral,
+            Arc::clone(&opener) as Arc<dyn super::OpenPgpSessionOpener>,
+        );
+
+        // Only keys and status from pinned serial 0x2002 are exposed.
+        let keys = card
+            .list_keys(&[KeyCrt::Auth, KeyCrt::Decrypt])
+            .await
+            .unwrap();
+        assert_eq!(keys.len(), 2);
+        assert!(keys.iter().all(|key| key.full_serial == 0x2002));
+        let status = card.card_status().await.unwrap();
+        assert_eq!(status.full_serial, 0x2002);
+        assert_eq!(status.reader, "Yubico YubiKey CCID 01 00");
+
+        // Targeting non-pinned serial 0x1001 returns NotFound without touching pinentry.
+        let mismatch = card
+            .sign_raw(KeyCrt::Auth, Some(0x1001), b"msg", None, None)
+            .await
+            .unwrap();
+        assert_eq!(mismatch, CardOperationOutcome::NotFound);
+        assert_eq!(pin_provider.pinentry().prompts(), 0);
+        assert_eq!(opener.verify_calls(), Vec::<(String, u128)>::new());
+
+        // Moving pinned card 0x2002 to reader 02 00 still works (even with expected_serial = None).
+        opener.set_readers(vec![
+            ("Yubico YubiKey CCID 00 00".to_owned(), entry_a.clone()),
+            ("Yubico YubiKey CCID 02 00".to_owned(), entry_b),
+        ]);
+        let dec = card
+            .decrypt_ecdh(None, &[0x40; 32], None, None)
+            .await
+            .unwrap();
+        assert_eq!(dec, CardOperationOutcome::Completed(vec![0x2B; 32]));
+        assert_eq!(
+            opener.decrypt_calls(),
+            vec![("Yubico YubiKey CCID 02 00".to_owned(), 0x2002)]
+        );
+
+        // Unplugging pinned card 0x2002 leaves only 0x1001: list_keys is empty, card_status fails,
+        // and sign_raw(None) returns NotFound without prompting or verifying PIN on 0x1001.
+        opener.set_readers(vec![("Yubico YubiKey CCID 00 00".to_owned(), entry_a)]);
+        let prompts_before = pin_provider.pinentry().prompts();
+        let verifies_before = opener.verify_calls().len();
+        assert!(card.list_keys(&[KeyCrt::Auth]).await.unwrap().is_empty());
+        assert!(card.card_status().await.is_err());
+        let missing = card
+            .sign_raw(KeyCrt::Auth, None, b"msg2", None, None)
+            .await
+            .unwrap();
+        assert_eq!(missing, CardOperationOutcome::NotFound);
+        assert_eq!(pin_provider.pinentry().prompts(), prompts_before);
+        assert_eq!(opener.verify_calls().len(), verifies_before);
     }
 }

@@ -298,6 +298,14 @@ struct Cli {
     #[arg(short = 'r', long)]
     reader: Option<String>,
 
+    /// Pin to a specific smart-card serial number (decimal or 0x-prefixed hex; e.g. 12345678 or 0x37806840)
+    #[arg(
+        long,
+        value_name = "SERIAL",
+        value_parser = smith_agent::parse_serial
+    )]
+    serial: Option<u128>,
+
     /// Path or name of the pinentry binary to use for PIN prompts
     #[arg(short = 'p', long)]
     pinentry: Option<String>,
@@ -550,8 +558,23 @@ fn probe_readers(
     let supports_openpgp = enabled
         .iter()
         .any(|proto| proto.supported_applets().openpgp);
-    let has_piv = readers.iter().any(|reader| reader.has_piv);
-    let has_openpgp = readers.iter().any(|reader| reader.has_openpgp);
+    let mut has_piv = readers.iter().any(|reader| reader.has_piv);
+    let mut has_openpgp = readers.iter().any(|reader| reader.has_openpgp);
+
+    if piv_options.serial.is_some() {
+        has_piv = has_piv
+            && smith_agent::probe_piv_card(piv_options).unwrap_or_else(|err| {
+                tracing::warn!("failed to probe PIV card serial: {err}");
+                false
+            });
+    }
+    if openpgp_options.serial.is_some() {
+        has_openpgp = has_openpgp
+            && smith_agent::probe_openpgp_card(openpgp_options).unwrap_or_else(|err| {
+                tracing::warn!("failed to probe OpenPGP card serial: {err}");
+                false
+            });
+    }
 
     let piv_has_keys = supports_piv
         && has_piv
@@ -611,10 +634,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let piv_options = PivOptions {
         reader_filter: opts.reader.clone(),
+        serial: opts.serial,
         slots: piv_slots.clone(),
     };
     let openpgp_options = OpenPgpOptions {
         reader_filter: opts.reader.clone(),
+        serial: opts.serial,
     };
 
     let probe = probe_readers(
@@ -624,6 +649,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &piv_options,
         &openpgp_options,
     );
+
+    if let Some(serial) = opts.serial
+        && !probe.piv.present
+        && !probe.openpgp.present
+    {
+        return Err(format!("No PC/SC card found with serial {serial} (0x{serial:x}).").into());
+    }
 
     if opts.applet == AppletSelection::Auto && !probe.piv.has_keys && !probe.openpgp.has_keys {
         tracing::warn!(
@@ -637,6 +669,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(
         readers = ?reader_names,
         reader_filter = ?opts.reader,
+        serial = ?opts.serial,
         protocols = ?enabled,
         piv = resolved.use_piv,
         piv_slots = ?piv_slots,
@@ -733,6 +766,33 @@ mod tests {
             &protocols(&[Protocol::Ssh]),
             reader_probe(has_piv, has_openpgp, piv_has_keys, openpgp_has_keys),
         )
+    }
+
+    #[test]
+    fn cli_parses_serial_and_rejects_invalid() {
+        let default_cli = Cli::try_parse_from(["smithd"]).unwrap();
+        assert_eq!(default_cli.serial, None);
+
+        let dec = Cli::try_parse_from(["smithd", "--serial", "12345678"]).unwrap();
+        assert_eq!(dec.serial, Some(12_345_678));
+
+        let hex = Cli::try_parse_from(["smithd", "--serial=0x37806840"]).unwrap();
+        assert_eq!(hex.serial, Some(0x3780_6840));
+
+        let hex_upper =
+            Cli::try_parse_from(["smithd", "--serial", "0X0102030405060708090A0B0C0D0E0F10"])
+                .unwrap();
+        assert_eq!(
+            hex_upper.serial,
+            Some(0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10)
+        );
+
+        for invalid in ["", "0", "0x0", "0x", "not-a-serial", "-42"] {
+            assert!(
+                Cli::try_parse_from(["smithd", "--serial", invalid]).is_err(),
+                "expected --serial {invalid:?} to fail"
+            );
+        }
     }
 
     #[test]

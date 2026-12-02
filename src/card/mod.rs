@@ -3,6 +3,8 @@ pub(crate) mod openpgp;
 pub(crate) mod piv;
 mod pool;
 
+pub(crate) use discovery::CardFilter;
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CardOperationOutcome<T> {
     /// Operation completed and produced a value (e.g. raw signature or decrypted bytes).

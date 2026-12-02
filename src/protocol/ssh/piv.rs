@@ -14,7 +14,7 @@ use ssh_agent_lib::{
 
 use crate::{
     card::{
-        CardOperationOutcome,
+        CardFilter, CardOperationOutcome,
         piv::{PivCard, PivKeyInfo},
     },
     protocol::ssh::backend::SshApplet,
@@ -28,10 +28,10 @@ pub(crate) struct PivCachedIdentity {
 }
 
 pub(crate) fn probe_identities(
-    reader_filter: Option<&str>,
+    filter: &CardFilter,
     slots: Option<&[Slot]>,
 ) -> Result<bool, crate::Error> {
-    let keys = PivCard::list_keys_ephemeral_matching(reader_filter, slots)?;
+    let keys = PivCard::list_keys_ephemeral(filter, slots)?;
     Ok(keys.into_iter().any(|key| key_to_identity(key).is_ok()))
 }
 

@@ -24,6 +24,7 @@ let
     ++ lib.optional (verbosityFlag != null) verbosityFlag
     ++ lib.optional (cfg.gpg.version != null) "--gpg-version=${cfg.gpg.version}"
     ++ lib.optional (cfg.reader != null) "--reader=${cfg.reader}"
+    ++ lib.optional (cfg.serial != null) "--serial=${toString cfg.serial}"
     ++ lib.optional (cfg.applets != "auto") "--applet=${cfg.applets}"
     ++ lib.optionals (cfg.pivSlots != null) (map (slot: "--piv-slot=${slot}") cfg.pivSlots)
     ++ lib.optional (cfg.connection != "auto") "--connection=${cfg.connection}"
@@ -109,6 +110,19 @@ in
       default = null;
       description = ''
         Smart-card reader whose name contains this text (case-insensitive).
+      '';
+    };
+
+    serial = lib.mkOption {
+      type = lib.types.nullOr (lib.types.either lib.types.int lib.types.str);
+      default = null;
+      example = "12345678";
+      description = ''
+        Optional smart-card serial number to pin `smithd` to, passed via
+        {option}`--serial`. Accepts a decimal integer or `0x`-prefixed
+        hexadecimal string (for example `12345678` or `"0x37806840"`).
+        When set, `smithd` ignores all other connected cards while still
+        following the pinned card across PC/SC reader index changes.
       '';
     };
 

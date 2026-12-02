@@ -63,6 +63,8 @@ Enable `services.smith-agent` in Home Manager to install `smithd`, set `SSH_AUTH
         # gpg.enable = true;
         # Optional: filter PC/SC reader by case-insensitive substring:
         # reader = "YubiKey";
+        # Optional: pin to a specific smart card serial (decimal or 0x-prefixed hex):
+        # serial = "12345678";
       };
     };
   };
@@ -121,6 +123,7 @@ PIN caching stores your smart card PIN between operations so you do not have to 
 | `--gpg-socket <PATH>` | Service manager socket | Bind the GPG Assuan server to this Unix socket path |
 | `--gpg-version <VERSION>` | `2.4.9` | Version that the GPG agent reports for `GETINFO version` |
 | `-r, --reader <READER>` | None | Filter PC/SC smart card reader by case-insensitive substring |
+| `--serial <SERIAL>` | None | Pin `smithd` to a specific smart card serial number (decimal or `0x`-prefixed hex) |
 | `-p, --pinentry <PINENTRY>` | System default | Path or name of the `pinentry` binary for PIN prompts |
 | `--applet <auto\|piv\|openpgp\|both>` | `auto` | Smart card applets to expose. GPG requires OpenPGP and rejects `--applet=piv` |
 | `--piv-slot <SLOT>` | `9A`, `9C`, `9E`, `82` to `95` | PIV slots to expose for SSH. Accepts hex IDs or names (`auth`, `sig`, `key-management`, `card-auth`, `retired1` to `retired20`) |

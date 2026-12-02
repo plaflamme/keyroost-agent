@@ -311,7 +311,7 @@ mod tests {
 
     fn mock_piv_applet() -> Arc<dyn SshBackend> {
         Arc::new(super::backend::CachedSshBackend::new(PivCard::new(
-            Some("mock-reader".to_owned()),
+            crate::card::CardFilter::new(Some("mock-reader".to_owned()), None),
             None,
             default_pin_provider(),
             ConnectionMode::Persistent,
@@ -320,7 +320,7 @@ mod tests {
 
     fn mock_openpgp_applet() -> Arc<dyn SshBackend> {
         Arc::new(super::backend::CachedSshBackend::new(OpenPgpCard::new(
-            Some("mock-reader".to_owned()),
+            crate::card::CardFilter::new(Some("mock-reader".to_owned()), None),
             default_pin_provider(),
             ConnectionMode::Persistent,
         )))

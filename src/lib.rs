@@ -292,6 +292,10 @@ pub struct PivOptions {
     ///
     /// When `None`, all connected PC/SC readers with a PIV applet are discovered.
     pub reader_filter: Option<String>,
+    /// Optional card serial number to pin this backend to.
+    ///
+    /// When `Some(serial)`, only the PIV card reporting `serial` is exposed or used.
+    pub serial: Option<u128>,
     /// Optional explicit list of PIV slots to expose.
     ///
     /// When `None`, the default slot set (`Authentication`, `CardAuthentication`,
@@ -301,11 +305,16 @@ pub struct PivOptions {
 }
 
 impl PivOptions {
+    fn card_filter(&self) -> card::CardFilter {
+        card::CardFilter::new(self.reader_filter.clone(), self.serial)
+    }
+
     /// Create PIV options filtering readers by `reader_filter` using the default slot set.
     #[must_use]
     pub fn new(reader_filter: impl Into<String>) -> Self {
         Self {
             reader_filter: Some(reader_filter.into()),
+            serial: None,
             slots: None,
         }
     }
@@ -314,6 +323,13 @@ impl PivOptions {
     #[must_use]
     pub fn with_reader_filter(mut self, reader_filter: Option<String>) -> Self {
         self.reader_filter = reader_filter;
+        self
+    }
+
+    /// Pin this backend to a specific PIV card serial number.
+    #[must_use]
+    pub const fn with_serial(mut self, serial: u128) -> Self {
+        self.serial = Some(serial);
         self
     }
 
@@ -332,14 +348,23 @@ pub struct OpenPgpOptions {
     ///
     /// When `None`, all connected PC/SC readers with an `OpenPGP` applet are discovered.
     pub reader_filter: Option<String>,
+    /// Optional card serial number to pin this backend to.
+    ///
+    /// When `Some(serial)`, only the `OpenPGP` card reporting `serial` is exposed or used.
+    pub serial: Option<u128>,
 }
 
 impl OpenPgpOptions {
+    fn card_filter(&self) -> card::CardFilter {
+        card::CardFilter::new(self.reader_filter.clone(), self.serial)
+    }
+
     /// Create `OpenPGP` options filtering readers by `reader_filter`.
     #[must_use]
     pub fn new(reader_filter: impl Into<String>) -> Self {
         Self {
             reader_filter: Some(reader_filter.into()),
+            serial: None,
         }
     }
 
@@ -349,6 +374,61 @@ impl OpenPgpOptions {
         self.reader_filter = reader_filter;
         self
     }
+
+    /// Pin this backend to a specific `OpenPGP` card serial number.
+    #[must_use]
+    pub const fn with_serial(mut self, serial: u128) -> Self {
+        self.serial = Some(serial);
+        self
+    }
+}
+
+/// Parse a smart-card serial number into a non-zero `u128`.
+///
+/// Accepts plain decimal integers (for example `12345678`) or `0x`/`0X`-prefixed
+/// hexadecimal integers (for example `0x37806840` or 16-byte Nitrokey serials).
+///
+/// Note that on `YubiKey` hardware, `keyroost-transport` reports PIV serials as
+/// decimal integers (e.g. `37806840`) while `OpenPGP` AID serials are raw BCD
+/// hexadecimal (e.g. `0x37806840`).
+///
+/// # Errors
+///
+/// Returns an error message if `s` is empty, zero, contains invalid characters,
+/// or overflows `u128`.
+pub fn parse_serial(s: &str) -> Result<u128, String> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Err("card serial cannot be empty".to_owned());
+    }
+
+    let parsed = if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!(
+                "invalid hexadecimal card serial '{s}': expected 0x followed by hex digits"
+            ));
+        }
+        u128::from_str_radix(hex, 16)
+            .map_err(|_| format!("invalid card serial '{s}': value too large"))?
+    } else {
+        if !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!(
+                "invalid card serial '{s}': expected a decimal integer or 0x-prefixed hex value"
+            ));
+        }
+        trimmed
+            .parse::<u128>()
+            .map_err(|_| format!("invalid card serial '{s}': value too large"))?
+    };
+
+    if parsed == 0 {
+        return Err("card serial must be non-zero".to_owned());
+    }
+
+    Ok(parsed)
 }
 
 /// Parse a PIV slot identifier or name into a [`PivSlot`].
@@ -529,13 +609,33 @@ pub fn parse_duration(s: &str) -> Result<Duration, String> {
     Ok(Duration::from_secs(total_secs))
 }
 
+/// Check whether any PIV applet matching `options` (including optional `serial`) is present.
+///
+/// # Errors
+///
+/// Returns an error if communicating with PC/SC fails.
+pub fn probe_piv_card(options: &PivOptions) -> Result<bool, std::io::Error> {
+    PivCard::probe_card_matching(&options.card_filter())
+        .map_err(|err| std::io::Error::other(err.to_string()))
+}
+
+/// Check whether any `OpenPGP` applet matching `options` (including optional `serial`) is present.
+///
+/// # Errors
+///
+/// Returns an error if communicating with PC/SC fails.
+pub fn probe_openpgp_card(options: &OpenPgpOptions) -> Result<bool, std::io::Error> {
+    OpenPgpCard::probe_card_matching(&options.card_filter())
+        .map_err(|err| std::io::Error::other(err.to_string()))
+}
+
 /// Check whether any PIV applet matching `options` has at least one usable SSH identity.
 ///
 /// # Errors
 ///
 /// Returns an error if communicating with PC/SC fails.
 pub fn probe_piv_identities(options: &PivOptions) -> Result<bool, std::io::Error> {
-    ssh_piv::probe_identities(options.reader_filter.as_deref(), options.slots.as_deref())
+    ssh_piv::probe_identities(&options.card_filter(), options.slots.as_deref())
         .map_err(|err| std::io::Error::other(err.to_string()))
 }
 
@@ -545,7 +645,7 @@ pub fn probe_piv_identities(options: &PivOptions) -> Result<bool, std::io::Error
 ///
 /// Returns an error if communicating with PC/SC fails.
 pub fn probe_openpgp_identities(options: &OpenPgpOptions) -> Result<bool, std::io::Error> {
-    ssh_openpgp::probe_identities(options.reader_filter.as_deref())
+    ssh_openpgp::probe_identities(&options.card_filter())
         .map_err(|err| std::io::Error::other(err.to_string()))
 }
 
@@ -556,7 +656,7 @@ pub fn probe_openpgp_identities(options: &OpenPgpOptions) -> Result<bool, std::i
 ///
 /// Returns an error if communicating with PC/SC fails.
 pub fn probe_openpgp_gpg_keys(options: &OpenPgpOptions) -> Result<bool, std::io::Error> {
-    OpenPgpCard::probe_keys(options.reader_filter.as_deref(), &GPG_OPENPGP_SLOTS)
+    OpenPgpCard::probe_keys(&options.card_filter(), &GPG_OPENPGP_SLOTS)
         .map_err(|err| std::io::Error::other(err.to_string()))
 }
 
@@ -738,19 +838,17 @@ pub async fn run_with_listeners(
 
     let ctx = AgentContext {
         piv: piv.map(|opts| {
+            let filter = opts.card_filter();
             PivCard::new(
-                opts.reader_filter,
+                filter,
                 opts.slots,
                 Arc::clone(&pin_provider),
                 connection_mode,
             )
         }),
         openpgp: openpgp.map(|opts| {
-            OpenPgpCard::new(
-                opts.reader_filter,
-                Arc::clone(&pin_provider),
-                connection_mode,
-            )
+            let filter = opts.card_filter();
+            OpenPgpCard::new(filter, Arc::clone(&pin_provider), connection_mode)
         }),
         pin_provider: Arc::clone(&pin_provider),
         idle_tracker: idle_tracker.clone(),
@@ -784,8 +882,8 @@ pub async fn run_with_listeners(
 mod tests {
     use super::{
         AgentOptions, ConnectionMode, OpenPgpOptions, PinCacheStrategy, Protocol, ProtocolListener,
-        ProtocolListeners, ProtocolSockets, parse_duration, parse_gpg_version, run_protocols,
-        run_with_listeners,
+        ProtocolListeners, ProtocolSockets, parse_duration, parse_gpg_version, parse_serial,
+        run_protocols, run_with_listeners,
     };
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
@@ -797,6 +895,44 @@ mod tests {
     impl Drop for RemoveFileOnDrop {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    #[test]
+    fn parse_serial_accepts_decimal_and_hex_and_rejects_zero_and_invalid() {
+        assert_eq!(parse_serial("12345678"), Ok(12_345_678));
+        assert_eq!(parse_serial(" 42 "), Ok(42));
+        assert_eq!(parse_serial("0x37806840"), Ok(0x3780_6840));
+        assert_eq!(
+            parse_serial("0X000102030405060708090a0b0c0d0e0f"),
+            Ok(0x0001_0203_0405_0607_0809_0a0b_0c0d_0e0f)
+        );
+        assert_eq!(
+            parse_serial("0xffffffffffffffffffffffffffffffff"),
+            Ok(u128::MAX)
+        );
+
+        for invalid in [
+            "",
+            "   ",
+            "0",
+            "0x0",
+            "0X0000",
+            "0x",
+            "0X",
+            "-1",
+            "+123",
+            "0x+1",
+            "abc",
+            "123abc",
+            "0x123g",
+            "340282366920938463463374607431768211456", // u128::MAX + 1
+            "0x100000000000000000000000000000000",
+        ] {
+            assert!(
+                parse_serial(invalid).is_err(),
+                "expected '{invalid}' to be rejected"
+            );
         }
     }
 

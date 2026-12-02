@@ -11,7 +11,7 @@ use ssh_agent_lib::{
 
 use crate::{
     card::{
-        CardOperationOutcome,
+        CardFilter, CardOperationOutcome,
         openpgp::{OpenPgpCard, OpenPgpKeyInfo},
     },
     protocol::ssh::backend::SshApplet,
@@ -36,8 +36,8 @@ const SHA512_DIGEST_INFO_PREFIX: &[u8] = &[
     0x00, 0x04, 0x40,
 ];
 
-pub(crate) fn probe_identities(reader_filter: Option<&str>) -> Result<bool, crate::Error> {
-    let keys = OpenPgpCard::list_keys_ephemeral_matching(reader_filter, &SSH_OPENPGP_SLOTS)?;
+pub(crate) fn probe_identities(filter: &CardFilter) -> Result<bool, crate::Error> {
+    let keys = OpenPgpCard::list_keys_ephemeral(filter, &SSH_OPENPGP_SLOTS)?;
     Ok(!keys_to_identities(keys).is_empty())
 }
 
