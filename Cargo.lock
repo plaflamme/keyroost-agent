@@ -42,6 +42,7 @@ dependencies = [
  "ctr",
  "ghash",
  "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -298,6 +299,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
 dependencies = [
  "generic-array",
+ "rand_core",
  "typenum",
 ]
 
@@ -1336,12 +1338,15 @@ checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
 name = "smith-agent"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "clap",
  "clap-verbosity-flag",
  "ecdsa",
+ "getrandom",
  "keyroost-openpgp",
  "keyroost-piv",
  "keyroost-transport",
+ "libc",
  "libsystemd",
  "p256",
  "p384",
