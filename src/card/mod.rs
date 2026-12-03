@@ -2,6 +2,7 @@ mod discovery;
 pub(crate) mod openpgp;
 pub(crate) mod piv;
 mod pool;
+mod worker;
 
 pub(crate) use discovery::CardFilter;
 

@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 
 use keyroost_piv::{KeyAlg, PinPolicy, PublicKey, Slot, fingerprint::AppletFingerprint};
 use keyroost_transport::{PivSession, PivSessionState, PivStatus, TransportError};
@@ -11,6 +11,10 @@ use crate::{
         CardFilter, CardOperationOutcome,
         discovery::{ReaderDiscovery, SerialReaderMap, SystemReaderDiscovery},
         pool::{ReaderPool, route_by_serial},
+        worker::{
+            PersistentWorker, TransactionExit, WorkerReply, WorkerRequest, reply_and_check_fatal,
+            run_worker, serve_in_transaction,
+        },
     },
     pinentry::{Applet, PinProvider, PinRequest, PinVerifyResult, PinentryEnv},
 };
@@ -88,6 +92,7 @@ struct PivConfig {
 enum PivRequest {
     ListKeys {
         refresh: bool,
+        reply: WorkerReply<(u128, Vec<PivKeyInfo>)>,
     },
     SignRaw {
         slot: Slot,
@@ -96,174 +101,24 @@ enum PivRequest {
         prepared: Vec<u8>,
         prompt_desc: Option<String>,
         prompt_env: Option<Box<PinentryEnv>>,
+        reply: WorkerReply<(u128, CardOperationOutcome<Vec<u8>>)>,
     },
 }
 
-enum PivResponse {
-    Keys(Vec<PivKeyInfo>),
-    Signed(CardOperationOutcome<Vec<u8>>),
-}
-
-enum WorkerMessage<Req, Res, E> {
-    Request {
-        request: Req,
-        reply: oneshot::Sender<Result<Res, E>>,
-    },
-    Disconnect {
-        reply: oneshot::Sender<()>,
-    },
-}
-
-type WorkerSender<Req, Res, E> = mpsc::Sender<WorkerMessage<Req, Res, E>>;
-
-struct PersistentWorker<Req, Res, E> {
-    sender: Arc<Mutex<Option<WorkerSender<Req, Res, E>>>>,
-}
-
-impl<Req, Res, E> Clone for PersistentWorker<Req, Res, E> {
-    fn clone(&self) -> Self {
-        Self {
-            sender: Arc::clone(&self.sender),
-        }
-    }
-}
-
-impl<Req, Res, E> PersistentWorker<Req, Res, E> {
-    fn new() -> Self {
-        Self {
-            sender: Arc::new(Mutex::new(None)),
-        }
-    }
-
-    async fn send_request(
-        &self,
-        request: Req,
-        spawn_worker: impl FnOnce(mpsc::Receiver<WorkerMessage<Req, Res, E>>),
-        on_worker_gone: impl Fn(&'static str) -> E,
-    ) -> Result<Res, E> {
-        let tx = {
-            let mut guard = self
-                .sender
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard
-                .get_or_insert_with(|| {
-                    let (tx, rx) = mpsc::channel();
-                    spawn_worker(rx);
-                    tx
-                })
-                .clone()
-        };
-
-        let (reply_tx, reply_rx) = oneshot::channel();
-        if tx
-            .send(WorkerMessage::Request {
-                request,
-                reply: reply_tx,
-            })
-            .is_err()
-        {
-            *self
-                .sender
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-            return Err(on_worker_gone("PIV worker thread disconnected"));
-        }
-
-        reply_rx
-            .await
-            .map_err(|_| on_worker_gone("PIV worker thread dropped reply"))?
-    }
-
-    async fn disconnect(&self) {
-        let tx = {
-            let guard = self
-                .sender
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.clone()
-        };
-        let Some(tx) = tx else {
-            return;
-        };
-        let (reply_tx, reply_rx) = oneshot::channel();
-        if tx
-            .send(WorkerMessage::Disconnect { reply: reply_tx })
-            .is_ok()
-        {
-            let _ = reply_rx.await;
-        }
-    }
-}
-
-enum TransactionExit {
-    Disconnect(oneshot::Sender<()>),
-    Closed,
-    TransportError,
-}
-
-fn serve_in_transaction<Req, Res, E>(
-    first_req: Req,
-    first_reply: oneshot::Sender<Result<Res, E>>,
-    rx: &mpsc::Receiver<WorkerMessage<Req, Res, E>>,
-    mut handle: impl FnMut(Req) -> Result<Res, E>,
-    is_fatal: impl Fn(&E) -> bool,
-) -> TransactionExit {
-    let mut pending = Some((first_req, first_reply));
-    loop {
-        let (req, reply) = match pending.take() {
-            Some(pair) => pair,
-            None => match rx.recv() {
-                Ok(WorkerMessage::Request { request, reply }) => (request, reply),
-                Ok(WorkerMessage::Disconnect { reply }) => {
-                    return TransactionExit::Disconnect(reply);
-                }
-                Err(_) => return TransactionExit::Closed,
-            },
-        };
-        let result = handle(req);
-        let broken = result.as_ref().err().is_some_and(&is_fatal);
-        let _ = reply.send(result);
-        if broken {
-            tracing::debug!("dropping persistent PIV session after transport error");
-            return TransactionExit::TransportError;
-        }
-    }
-}
-
-fn run_worker<Req, Res, E>(
-    rx: &mpsc::Receiver<WorkerMessage<Req, Res, E>>,
-    mut open_and_serve: impl FnMut(
-        &mut Option<(Req, oneshot::Sender<Result<Res, E>>)>,
-        &mpsc::Receiver<WorkerMessage<Req, Res, E>>,
-    ) -> Result<TransactionExit, E>,
-) {
-    while let Ok(msg) = rx.recv() {
-        match msg {
-            WorkerMessage::Disconnect { reply } => {
-                let _ = reply.send(());
+impl WorkerRequest<crate::Error> for PivRequest {
+    fn fail(self, err: crate::Error) {
+        match self {
+            Self::ListKeys { reply, .. } => {
+                let _ = reply.send(Err(err));
             }
-            WorkerMessage::Request { request, reply } => {
-                let mut pending = Some((request, reply));
-                match open_and_serve(&mut pending, rx) {
-                    Ok(TransactionExit::Disconnect(disconnect_reply)) => {
-                        tracing::debug!("disconnected persistent PIV session");
-                        let _ = disconnect_reply.send(());
-                    }
-                    Ok(TransactionExit::Closed | TransactionExit::TransportError) => {}
-                    Err(err) => {
-                        if let Some((_, reply)) = pending.take() {
-                            let _ = reply.send(Err(err));
-                        }
-                    }
-                }
+            Self::SignRaw { reply, .. } => {
+                let _ = reply.send(Err(err));
             }
         }
     }
 }
 
-type PivWorkerResult = (u128, PivResponse);
-type PivWorker = PersistentWorker<PivRequest, PivWorkerResult, crate::Error>;
+type PivWorker = PersistentWorker<PivRequest>;
 
 #[derive(Clone)]
 enum PivBackend {
@@ -521,14 +376,17 @@ fn execute_piv_request(
     serial: &mut u128,
     config: &PivConfig,
     req: PivRequest,
-) -> Result<PivWorkerResult, crate::Error> {
+) -> bool {
     match req {
-        PivRequest::ListKeys { refresh } => {
-            if refresh {
-                *serial = session.refresh()?;
-            }
-            let keys = list_keys_in_session(&config.slots, session, *serial)?;
-            Ok((*serial, PivResponse::Keys(keys)))
+        PivRequest::ListKeys { refresh, reply } => {
+            let result = (|| {
+                if refresh {
+                    *serial = session.refresh()?;
+                }
+                let keys = list_keys_in_session(&config.slots, session, *serial)?;
+                Ok((*serial, keys))
+            })();
+            reply_and_check_fatal(reply, result, crate::Error::is_transport_error)
         }
         PivRequest::SignRaw {
             slot,
@@ -537,8 +395,9 @@ fn execute_piv_request(
             prepared,
             prompt_desc,
             prompt_env,
+            reply,
         } => {
-            let outcome = sign_raw_in_session(
+            let result = sign_raw_in_session(
                 session,
                 slot,
                 key_alg,
@@ -548,8 +407,9 @@ fn execute_piv_request(
                 config.pin_provider.as_ref(),
                 prompt_desc.as_deref(),
                 prompt_env.as_deref(),
-            )?;
-            Ok((*serial, PivResponse::Signed(outcome)))
+            )
+            .map(|outcome| (*serial, outcome));
+            reply_and_check_fatal(reply, result, crate::Error::is_transport_error)
         }
     }
 }
@@ -689,32 +549,42 @@ impl PivCard {
         .map_err(|err| crate::Error::Other(Box::new(err)))?
     }
 
-    async fn execute_on_reader(
+    async fn execute_on_reader<R>(
         &self,
         reader: &str,
-        request: PivRequest,
-    ) -> Result<PivWorkerResult, crate::Error> {
+        build_req: impl FnOnce(oneshot::Sender<Result<R, crate::Error>>) -> PivRequest,
+    ) -> Result<R, crate::Error>
+    where
+        R: Send + 'static,
+    {
         match &self.backend {
             PivBackend::Ephemeral => {
+                let (reply_tx, reply_rx) = oneshot::channel();
+                let mut req = Some(build_req(reply_tx));
                 let opener = Arc::clone(&self.opener);
                 let config = self.config.clone();
                 let reader = reader.to_owned();
                 tokio::task::spawn_blocking(move || {
-                    let mut req = Some(request);
-                    let mut out: Option<Result<PivWorkerResult, crate::Error>> = None;
-                    opener.with_session_transaction(&reader, &mut |session, mut serial| {
-                        let req = req.take().expect("ephemeral request executed once");
-                        out = Some(execute_piv_request(session, &mut serial, &config, req));
-                        Ok(TransactionExit::Closed)
-                    })?;
-                    out.expect("ephemeral transaction produced a result")
+                    if let Err(err) =
+                        opener.with_session_transaction(&reader, &mut |session, mut serial| {
+                            let req = req.take().expect("ephemeral request executed once");
+                            let _ = execute_piv_request(session, &mut serial, &config, req);
+                            Ok(TransactionExit::Closed)
+                        })
+                        && let Some(req) = req.take()
+                    {
+                        req.fail(err);
+                    }
                 })
                 .await
-                .map_err(|err| crate::Error::Other(Box::new(err)))?
+                .map_err(|err| crate::Error::Other(Box::new(err)))?;
+                reply_rx
+                    .await
+                    .map_err(|_| crate::Error::Other("PIV ephemeral task dropped reply".into()))?
             }
             PivBackend::Persistent(pool) => {
                 let worker = pool.get_or_insert_with(reader, PersistentWorker::new);
-                self.send_persistent(reader, &worker, request).await
+                self.send_persistent(reader, &worker, build_req).await
             }
         }
     }
@@ -747,17 +617,14 @@ impl PivCard {
         let mut all_keys = Vec::new();
         for reader in readers {
             match self
-                .execute_on_reader(&reader, PivRequest::ListKeys { refresh })
+                .execute_on_reader(&reader, |reply| PivRequest::ListKeys { refresh, reply })
                 .await
             {
-                Ok((serial, PivResponse::Keys(keys))) => {
+                Ok((serial, keys)) => {
                     self.serial_map.record(serial, &reader);
                     if self.filter.matches_serial(serial) {
                         all_keys.extend(keys);
                     }
-                }
-                Ok((_, PivResponse::Signed(_))) => {
-                    return Err(crate::Error::Other("unexpected PIV worker response".into()));
                 }
                 Err(err) if is_piv_skippable_error(&err) => {
                     tracing::debug!(reader = %reader, "skipping reader during PIV key scan: {err}");
@@ -784,25 +651,16 @@ impl PivCard {
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
     ) -> Result<(u128, CardOperationOutcome<Vec<u8>>), crate::Error> {
-        let (serial, response) = self
-            .execute_on_reader(
-                reader,
-                PivRequest::SignRaw {
-                    slot,
-                    key_alg,
-                    expected_serial,
-                    prepared: prepared.to_vec(),
-                    prompt_desc: prompt_desc.map(ToOwned::to_owned),
-                    prompt_env: prompt_env.cloned().map(Box::new),
-                },
-            )
-            .await?;
-        match response {
-            PivResponse::Signed(outcome) => Ok((serial, outcome)),
-            PivResponse::Keys(_) => {
-                Err(crate::Error::Other("unexpected PIV worker response".into()))
-            }
-        }
+        self.execute_on_reader(reader, |reply| PivRequest::SignRaw {
+            slot,
+            key_alg,
+            expected_serial,
+            prepared: prepared.to_vec(),
+            prompt_desc: prompt_desc.map(ToOwned::to_owned),
+            prompt_env: prompt_env.cloned().map(Box::new),
+            reply,
+        })
+        .await
     }
 
     pub(crate) async fn sign_raw(
@@ -841,35 +699,49 @@ impl PivCard {
         .await
     }
 
-    async fn send_persistent(
+    async fn send_persistent<R>(
         &self,
         reader: &str,
-        worker: &PersistentWorker<PivRequest, PivWorkerResult, crate::Error>,
-        request: PivRequest,
-    ) -> Result<PivWorkerResult, crate::Error> {
+        worker: &PivWorker,
+        build_req: impl FnOnce(oneshot::Sender<Result<R, crate::Error>>) -> PivRequest,
+    ) -> Result<R, crate::Error> {
         let reader = reader.to_owned();
         let config = self.config.clone();
         let opener = Arc::clone(&self.opener);
         worker
-            .send_request(
-                request,
+            .call(
+                build_req,
                 move |rx| {
-                    std::thread::spawn(move || {
-                        run_worker(&rx, |pending, rx| {
-                            opener.with_session_transaction(&reader, &mut |session, mut serial| {
-                                let (first_req, first_reply) = pending
-                                    .take()
-                                    .expect("pending request present when entering transaction");
-                                Ok(serve_in_transaction(
-                                    first_req,
-                                    first_reply,
-                                    rx,
-                                    |req| execute_piv_request(session, &mut serial, &config, req),
-                                    crate::Error::is_transport_error,
-                                ))
-                            })
-                        });
-                    });
+                    if let Err(err) = std::thread::Builder::new()
+                        .name("smithd-piv-worker".to_owned())
+                        .spawn(move || {
+                            run_worker(&rx, "PIV", |pending, rx| {
+                                opener.with_session_transaction(
+                                    &reader,
+                                    &mut |session, mut serial| {
+                                        let first_req = pending.take().expect(
+                                            "pending request present when entering transaction",
+                                        );
+                                        Ok(serve_in_transaction(
+                                            first_req,
+                                            rx,
+                                            |req| {
+                                                execute_piv_request(
+                                                    session,
+                                                    &mut serial,
+                                                    &config,
+                                                    req,
+                                                )
+                                            },
+                                            "PIV",
+                                        ))
+                                    },
+                                )
+                            });
+                        })
+                    {
+                        tracing::error!(%err, "failed to spawn PIV worker thread");
+                    }
                 },
                 |msg| crate::Error::Other(msg.into()),
             )
@@ -1930,215 +1802,6 @@ mod tests {
         assert!(matches!(err, crate::Error::Other(_)));
         assert_eq!(provider.pinentry().calls(), vec![(false, None)]);
         assert_eq!(signer.verifies, 1);
-    }
-
-    #[derive(Debug, PartialEq, Eq)]
-    enum MockErr {
-        App,
-        Transport,
-        WorkerGone(&'static str),
-    }
-
-    impl MockErr {
-        fn is_transport(&self) -> bool {
-            matches!(self, Self::Transport)
-        }
-    }
-
-    #[derive(Clone, Copy)]
-    enum MockReq {
-        Ping,
-        AppErr,
-        TransportErr,
-    }
-
-    struct MockCounters {
-        opens: std::sync::atomic::AtomicUsize,
-        active: std::sync::atomic::AtomicUsize,
-        status_reads: std::sync::atomic::AtomicUsize,
-        fail_next_open: std::sync::atomic::AtomicBool,
-    }
-
-    impl MockCounters {
-        fn new() -> std::sync::Arc<Self> {
-            std::sync::Arc::new(Self {
-                opens: std::sync::atomic::AtomicUsize::new(0),
-                active: std::sync::atomic::AtomicUsize::new(0),
-                status_reads: std::sync::atomic::AtomicUsize::new(0),
-                fail_next_open: std::sync::atomic::AtomicBool::new(false),
-            })
-        }
-    }
-
-    struct ActiveGuard(std::sync::Arc<MockCounters>);
-
-    impl Drop for ActiveGuard {
-        fn drop(&mut self) {
-            self.0
-                .active
-                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-
-    async fn send_mock(
-        worker: &super::PersistentWorker<MockReq, usize, MockErr>,
-        counters: &std::sync::Arc<MockCounters>,
-        req: MockReq,
-    ) -> Result<usize, MockErr> {
-        let counters = std::sync::Arc::clone(counters);
-        worker
-            .send_request(
-                req,
-                move |rx| {
-                    std::thread::spawn(move || {
-                        super::run_worker(&rx, |pending, rx| {
-                            if counters
-                                .fail_next_open
-                                .swap(false, std::sync::atomic::Ordering::SeqCst)
-                            {
-                                return Err(MockErr::Transport);
-                            }
-                            let session_id = counters
-                                .opens
-                                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-                                + 1;
-                            counters
-                                .active
-                                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                            let _guard = ActiveGuard(std::sync::Arc::clone(&counters));
-                            counters
-                                .status_reads
-                                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                            let (first_req, first_reply) = pending.take().unwrap();
-                            Ok(super::serve_in_transaction(
-                                first_req,
-                                first_reply,
-                                rx,
-                                |req| match req {
-                                    MockReq::Ping => Ok(session_id),
-                                    MockReq::AppErr => Err(MockErr::App),
-                                    MockReq::TransportErr => Err(MockErr::Transport),
-                                },
-                                MockErr::is_transport,
-                            ))
-                        });
-                    });
-                },
-                MockErr::WorkerGone,
-            )
-            .await
-    }
-
-    #[tokio::test]
-    async fn persistent_worker_lazily_opens_and_reuses_transaction_reading_status_once() {
-        let counters = MockCounters::new();
-        let worker = super::PersistentWorker::new();
-
-        assert_eq!(counters.opens.load(std::sync::atomic::Ordering::SeqCst), 0);
-        assert_eq!(
-            counters
-                .status_reads
-                .load(std::sync::atomic::Ordering::SeqCst),
-            0
-        );
-
-        assert_eq!(send_mock(&worker, &counters, MockReq::Ping).await, Ok(1));
-        assert_eq!(send_mock(&worker, &counters, MockReq::Ping).await, Ok(1));
-        assert_eq!(counters.opens.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert_eq!(
-            counters
-                .status_reads
-                .load(std::sync::atomic::Ordering::SeqCst),
-            1
-        );
-        assert_eq!(counters.active.load(std::sync::atomic::Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn persistent_worker_keeps_session_on_non_transport_error() {
-        let counters = MockCounters::new();
-        let worker = super::PersistentWorker::new();
-
-        assert_eq!(send_mock(&worker, &counters, MockReq::Ping).await, Ok(1));
-        assert_eq!(
-            send_mock(&worker, &counters, MockReq::AppErr).await,
-            Err(MockErr::App)
-        );
-        assert_eq!(send_mock(&worker, &counters, MockReq::Ping).await, Ok(1));
-        assert_eq!(counters.opens.load(std::sync::atomic::Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn persistent_worker_drops_and_reopens_session_on_transport_error() {
-        let counters = MockCounters::new();
-        let worker = super::PersistentWorker::new();
-
-        assert_eq!(send_mock(&worker, &counters, MockReq::Ping).await, Ok(1));
-        assert_eq!(
-            send_mock(&worker, &counters, MockReq::TransportErr).await,
-            Err(MockErr::Transport)
-        );
-        assert_eq!(send_mock(&worker, &counters, MockReq::Ping).await, Ok(2));
-        assert_eq!(counters.opens.load(std::sync::atomic::Ordering::SeqCst), 2);
-        assert_eq!(
-            counters
-                .status_reads
-                .load(std::sync::atomic::Ordering::SeqCst),
-            2
-        );
-        assert_eq!(counters.active.load(std::sync::atomic::Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn persistent_worker_disconnect_drops_session_synchronously_and_reopens_next() {
-        let counters = MockCounters::new();
-        let worker = super::PersistentWorker::new();
-
-        assert_eq!(send_mock(&worker, &counters, MockReq::Ping).await, Ok(1));
-        assert_eq!(counters.active.load(std::sync::atomic::Ordering::SeqCst), 1);
-
-        worker.disconnect().await;
-        assert_eq!(counters.active.load(std::sync::atomic::Ordering::SeqCst), 0);
-
-        // Disconnecting while already disconnected is a no-op.
-        worker.disconnect().await;
-        assert_eq!(counters.active.load(std::sync::atomic::Ordering::SeqCst), 0);
-
-        assert_eq!(send_mock(&worker, &counters, MockReq::Ping).await, Ok(2));
-        assert_eq!(counters.opens.load(std::sync::atomic::Ordering::SeqCst), 2);
-        assert_eq!(counters.active.load(std::sync::atomic::Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn persistent_worker_clone_shares_active_transaction() {
-        let counters = MockCounters::new();
-        let worker_a = super::PersistentWorker::new();
-        let worker_b = worker_a.clone();
-
-        assert_eq!(send_mock(&worker_a, &counters, MockReq::Ping).await, Ok(1));
-        assert_eq!(send_mock(&worker_b, &counters, MockReq::Ping).await, Ok(1));
-        assert_eq!(counters.opens.load(std::sync::atomic::Ordering::SeqCst), 1);
-
-        worker_b.disconnect().await;
-        assert_eq!(counters.active.load(std::sync::atomic::Ordering::SeqCst), 0);
-        assert_eq!(send_mock(&worker_a, &counters, MockReq::Ping).await, Ok(2));
-    }
-
-    #[tokio::test]
-    async fn persistent_worker_propagates_open_failure_and_retries_next_request() {
-        let counters = MockCounters::new();
-        let worker = super::PersistentWorker::new();
-        counters
-            .fail_next_open
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-
-        assert_eq!(
-            send_mock(&worker, &counters, MockReq::Ping).await,
-            Err(MockErr::Transport)
-        );
-        assert_eq!(counters.opens.load(std::sync::atomic::Ordering::SeqCst), 0);
-        assert_eq!(send_mock(&worker, &counters, MockReq::Ping).await, Ok(1));
-        assert_eq!(counters.opens.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     struct MockSlotSession {
