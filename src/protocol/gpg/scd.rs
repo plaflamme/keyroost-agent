@@ -604,7 +604,7 @@ mod tests {
             GPG_ERR_INV_DATA, GPG_ERR_NO_DATA, GPG_ERR_NOT_IMPLEMENTED, GPG_ERR_SOURCE_GPGAGENT,
             GPG_ERR_UNKNOWN_COMMAND, gpg_err_make, percent_decode,
         },
-        card::{OpenPgpCardStatus, OpenPgpKeyInfo},
+        card::{OpenPgpCardStatus, OpenPgpKeyInfo, Serial},
         idle::IdleTracker,
         pinentry::{DirectPinProvider, SystemPinentry},
         protocol::gpg::{
@@ -655,7 +655,7 @@ mod tests {
             fingerprint: [0x11; 20],
             aid: yubico_aid(),
             serial: Some(0x1234_5678),
-            full_serial: 0x1234_5678,
+            full_serial: Serial::new(0x1234_5678).unwrap(),
         };
         (info, kg)
     }
@@ -677,7 +677,7 @@ mod tests {
             fingerprint: [0x22; 20],
             aid: yubico_aid(),
             serial: Some(0x1234_5678),
-            full_serial: 0x1234_5678,
+            full_serial: Serial::new(0x1234_5678).unwrap(),
         };
         (info, kg)
     }
@@ -699,7 +699,7 @@ mod tests {
             fingerprint: [0x33; 20],
             aid: yubico_aid(),
             serial: Some(0x1234_5678),
-            full_serial: 0x1234_5678,
+            full_serial: Serial::new(0x1234_5678).unwrap(),
         };
         (info, kg)
     }
@@ -721,7 +721,7 @@ mod tests {
             fingerprint: [0x44; 20],
             aid: yubico_aid(),
             serial: Some(0x1234_5678),
-            full_serial: 0x1234_5678,
+            full_serial: Serial::new(0x1234_5678).unwrap(),
         };
         (info, kg)
     }
@@ -826,7 +826,7 @@ mod tests {
             tries_pw3: 3,
             signature_count: Some(42),
             serial: Some(0x1234_5678),
-            full_serial: 0x1234_5678,
+            full_serial: Serial::new(0x1234_5678).unwrap(),
         }
     }
 

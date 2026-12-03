@@ -5,7 +5,7 @@ use tokio::sync::oneshot;
 use crate::{
     ConnectionMode,
     card::{
-        CardFilter, CardOperationOutcome,
+        CardFilter, CardOperationOutcome, Serial,
         discovery::SerialReaderMap,
         pool::{ReaderPool, route_by_serial},
         worker::{
@@ -104,7 +104,7 @@ impl<D: CardDriver> CardExecutor<D> {
         &self.filter
     }
 
-    pub(super) fn record_serial(&self, serial: u128, reader: &str) {
+    pub(super) fn record_serial(&self, serial: Serial, reader: &str) {
         self.serial_map.record(serial, reader);
     }
 
@@ -207,7 +207,7 @@ impl<D: CardDriver> CardExecutor<D> {
     /// Scans all matching readers, aggregating items from cards that match `filter.serial`.
     pub(super) async fn scan_readers<T>(
         &self,
-        build_req: impl Fn(WorkerReply<(u128, Vec<T>)>) -> D::Request,
+        build_req: impl Fn(WorkerReply<(Serial, Vec<T>)>) -> D::Request,
     ) -> Result<Vec<T>, crate::Error>
     where
         T: Send + 'static,
@@ -244,29 +244,28 @@ impl<D: CardDriver> CardExecutor<D> {
         Ok(all_items)
     }
 
-    /// Routes a card operation to the reader holding `expected_serial` (combined with any
+    /// Routes a card operation to the reader holding `expected_serial` (checked against any
     /// pinned serial in `filter`), falling back to reader re-discovery on miss/drift/error.
     pub(super) async fn route_operation<T>(
         &self,
-        expected_serial: u128,
-        build_req: impl Fn(Option<u128>, WorkerReply<(u128, CardOperationOutcome<T>)>) -> D::Request,
+        expected_serial: Serial,
+        build_req: impl Fn(Serial, WorkerReply<(Serial, CardOperationOutcome<T>)>) -> D::Request,
     ) -> Result<CardOperationOutcome<T>, crate::Error>
     where
         T: Send + 'static,
     {
-        let Ok(effective_serial) = self.filter.resolve_expected_serial(Some(expected_serial))
-        else {
+        if !self.filter.matches_serial(expected_serial) {
             return Ok(CardOperationOutcome::NotFound);
-        };
+        }
         route_by_serial(
             &self.serial_map,
-            effective_serial,
+            expected_serial,
             |err| self.driver.is_skippable_error(err),
             || self.matching_readers(),
             |reader| {
                 let build_req = &build_req;
                 async move {
-                    self.execute_on_reader(&reader, |reply| build_req(effective_serial, reply))
+                    self.execute_on_reader(&reader, |reply| build_req(expected_serial, reply))
                         .await
                 }
             },

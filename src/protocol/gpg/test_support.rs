@@ -6,7 +6,7 @@ use std::{
 use keyroost_openpgp::KeyCrt;
 
 use crate::{
-    card::{CardOperationOutcome, OpenPgpCardStatus, OpenPgpKeyInfo},
+    card::{CardOperationOutcome, OpenPgpCardStatus, OpenPgpKeyInfo, Serial},
     pinentry::PinentryEnv,
     protocol::gpg::GpgCardBackend,
 };
@@ -14,7 +14,7 @@ use crate::{
 #[derive(Clone)]
 pub(super) struct MockCallRecord {
     pub(super) slot: Option<KeyCrt>,
-    pub(super) expected_serial: u128,
+    pub(super) expected_serial: Serial,
     pub(super) input: Vec<u8>,
     pub(super) prompt_desc: Option<String>,
     pub(super) prompt_env: Option<PinentryEnv>,
@@ -131,7 +131,10 @@ impl GpgCardBackend for MockCard {
             .keys
             .first()
             .map_or_else(default_test_aid, |k| k.aid.clone());
-        let full_serial = st.keys.first().map_or(1, |k| k.full_serial);
+        let full_serial = st
+            .keys
+            .first()
+            .map_or_else(|| Serial::new(1).unwrap(), |k| k.full_serial);
         let mut status = OpenPgpCardStatus {
             reader: "Mock Reader 00 00".to_owned(),
             aid,
@@ -145,7 +148,7 @@ impl GpgCardBackend for MockCard {
             tries_rc: 0,
             tries_pw3: 3,
             signature_count: Some(0),
-            serial: u32::try_from(full_serial).ok(),
+            serial: u32::try_from(full_serial.get()).ok(),
             full_serial,
         };
         for key in &st.keys {
@@ -176,7 +179,7 @@ impl GpgCardBackend for MockCard {
     fn sign_raw(
         &self,
         slot: KeyCrt,
-        expected_serial: u128,
+        expected_serial: Serial,
         data: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
@@ -199,7 +202,7 @@ impl GpgCardBackend for MockCard {
 
     fn decrypt_rsa(
         &self,
-        expected_serial: u128,
+        expected_serial: Serial,
         cryptogram: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
@@ -222,7 +225,7 @@ impl GpgCardBackend for MockCard {
 
     fn decrypt_ecdh(
         &self,
-        expected_serial: u128,
+        expected_serial: Serial,
         ephemeral_point: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,

@@ -20,7 +20,7 @@ use memmap2::MmapMut;
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::pinentry::Applet;
+use crate::{card::Serial, pinentry::Applet};
 
 /// Size of the shielded prekey buffer (16 KiB, a multiple of 4 KiB and 16 KiB pages).
 pub(super) const PREKEY_LEN: usize = 16 * 1024;
@@ -185,7 +185,7 @@ impl std::error::Error for SealError {
     }
 }
 
-fn build_aad(applet: Applet, serial: u128) -> [u8; AAD_LEN] {
+fn build_aad(applet: Applet, serial: Serial) -> [u8; AAD_LEN] {
     let mut aad = [0u8; AAD_LEN];
     aad[..AAD_DOMAIN.len()].copy_from_slice(AAD_DOMAIN);
     aad[AAD_DOMAIN.len()] = match applet {
@@ -216,7 +216,7 @@ impl SealedPin {
     pub(super) fn seal(
         prekey: &LockedPrekey,
         applet: Applet,
-        serial: u128,
+        serial: Serial,
         pin: &[u8],
     ) -> Result<Self, SealError> {
         let pin_len = u16::try_from(pin.len()).map_err(|_| SealError::PinTooLong(pin.len()))?;
@@ -258,7 +258,7 @@ impl SealedPin {
         &self,
         prekey: &LockedPrekey,
         applet: Applet,
-        serial: u128,
+        serial: Serial,
     ) -> Option<Zeroizing<Vec<u8>>> {
         let key = prekey.derive_key();
         let cipher = Aes256Gcm::new_from_slice(key.as_slice()).ok()?;
@@ -303,6 +303,10 @@ impl SealedPin {
 
 #[cfg(test)]
 mod tests {
+    use crate::card::Serial;
+    fn s(v: u128) -> Serial {
+        Serial::new(v).unwrap()
+    }
     use super::*;
 
     fn assert_send_sync<T: Send + Sync>() {}
@@ -343,7 +347,7 @@ mod tests {
         let long_200 = (0u8..200).collect::<Vec<_>>();
 
         let cases: &[(&[u8], Applet, u128)] = &[
-            (b"", Applet::Piv, 0),
+            (b"", Applet::Piv, 1),
             (b"123456", Applet::Piv, 42),
             ("pässwörd-🔑".as_bytes(), Applet::OpenPgp, 0xDEAD_BEEF),
             (&exact_126, Applet::Piv, u128::MAX),
@@ -351,10 +355,10 @@ mod tests {
         ];
 
         for &(pin, applet, serial) in cases {
-            let sealed = SealedPin::seal(&prekey, applet, serial, pin)
+            let sealed = SealedPin::seal(&prekey, applet, s(serial), pin)
                 .expect("sealing valid PIN should succeed");
             let unsealed = sealed
-                .unseal(&prekey, applet, serial)
+                .unseal(&prekey, applet, s(serial))
                 .expect("unsealing with matching prekey and AAD should succeed");
             assert_eq!(unsealed.as_slice(), pin);
         }
@@ -367,8 +371,8 @@ mod tests {
 
         for len in [4usize, 8, 64, 126] {
             let pin = vec![b'7'; len];
-            let sealed =
-                SealedPin::seal(&prekey, Applet::Piv, 1, &pin).expect("sealing PIN should succeed");
+            let sealed = SealedPin::seal(&prekey, Applet::Piv, s(1), &pin)
+                .expect("sealing PIN should succeed");
             assert_eq!(
                 sealed.ciphertext().len(),
                 expected_len,
@@ -382,7 +386,7 @@ mod tests {
         let prekey = LockedPrekey::generate().expect("prekey generation should succeed");
         let pin = b"9876543210";
         let sealed =
-            SealedPin::seal(&prekey, Applet::Piv, 7, pin).expect("sealing PIN should succeed");
+            SealedPin::seal(&prekey, Applet::Piv, s(7), pin).expect("sealing PIN should succeed");
 
         assert!(
             !sealed.ciphertext().windows(pin.len()).any(|w| w == pin),
@@ -396,22 +400,22 @@ mod tests {
         let pin = b"123456";
 
         let first =
-            SealedPin::seal(&prekey, Applet::Piv, 1, pin).expect("first seal should succeed");
+            SealedPin::seal(&prekey, Applet::Piv, s(1), pin).expect("first seal should succeed");
         let second =
-            SealedPin::seal(&prekey, Applet::Piv, 1, pin).expect("second seal should succeed");
+            SealedPin::seal(&prekey, Applet::Piv, s(1), pin).expect("second seal should succeed");
 
         assert_ne!(first.nonce, second.nonce);
         assert_ne!(first.ciphertext(), second.ciphertext());
         assert_eq!(
             first
-                .unseal(&prekey, Applet::Piv, 1)
+                .unseal(&prekey, Applet::Piv, s(1))
                 .as_deref()
                 .map(Vec::as_slice),
             Some(pin.as_slice())
         );
         assert_eq!(
             second
-                .unseal(&prekey, Applet::Piv, 1)
+                .unseal(&prekey, Applet::Piv, s(1))
                 .as_deref()
                 .map(Vec::as_slice),
             Some(pin.as_slice())
@@ -425,31 +429,39 @@ mod tests {
             LockedPrekey::generate().expect("wrong prekey generation should succeed");
         let pin = b"654321";
 
-        let sealed =
-            SealedPin::seal(&prekey, Applet::Piv, 0x1234, pin).expect("sealing PIN should succeed");
+        let sealed = SealedPin::seal(&prekey, Applet::Piv, s(0x1234), pin)
+            .expect("sealing PIN should succeed");
 
         // Wrong LockedPrekey
-        assert!(sealed.unseal(&wrong_prekey, Applet::Piv, 0x1234).is_none());
+        assert!(
+            sealed
+                .unseal(&wrong_prekey, Applet::Piv, s(0x1234))
+                .is_none()
+        );
 
         // Wrong Applet (Piv vs OpenPgp)
-        assert!(sealed.unseal(&prekey, Applet::OpenPgp, 0x1234).is_none());
+        assert!(sealed.unseal(&prekey, Applet::OpenPgp, s(0x1234)).is_none());
 
         // Wrong serial
-        assert!(sealed.unseal(&prekey, Applet::Piv, 0x1235).is_none());
+        assert!(sealed.unseal(&prekey, Applet::Piv, s(0x1235)).is_none());
 
         // Flipped bit in ciphertext
-        let mut tampered_ct =
-            SealedPin::seal(&prekey, Applet::Piv, 0x1234, pin).expect("sealing PIN should succeed");
+        let mut tampered_ct = SealedPin::seal(&prekey, Applet::Piv, s(0x1234), pin)
+            .expect("sealing PIN should succeed");
         tampered_ct.ciphertext_mut()[0] ^= 0x01;
-        assert!(tampered_ct.unseal(&prekey, Applet::Piv, 0x1234).is_none());
+        assert!(
+            tampered_ct
+                .unseal(&prekey, Applet::Piv, s(0x1234))
+                .is_none()
+        );
 
         // Flipped bit in nonce
-        let mut tampered_nonce =
-            SealedPin::seal(&prekey, Applet::Piv, 0x1234, pin).expect("sealing PIN should succeed");
+        let mut tampered_nonce = SealedPin::seal(&prekey, Applet::Piv, s(0x1234), pin)
+            .expect("sealing PIN should succeed");
         tampered_nonce.nonce[0] ^= 0x80;
         assert!(
             tampered_nonce
-                .unseal(&prekey, Applet::Piv, 0x1234)
+                .unseal(&prekey, Applet::Piv, s(0x1234))
                 .is_none()
         );
     }
@@ -459,7 +471,7 @@ mod tests {
         let prekey = LockedPrekey::generate().expect("prekey generation should succeed");
         let oversized = vec![b'a'; usize::from(u16::MAX) + 1];
 
-        let err = SealedPin::seal(&prekey, Applet::Piv, 1, &oversized)
+        let err = SealedPin::seal(&prekey, Applet::Piv, s(1), &oversized)
             .expect_err("oversized PIN should be rejected");
         assert!(matches!(err, SealError::PinTooLong(len) if len == oversized.len()));
     }

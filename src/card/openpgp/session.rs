@@ -1,12 +1,13 @@
 use keyroost_transport::{OpenPgpSession, OpenPgpStatus};
 
 use crate::card::{
+    Serial,
     discovery::{ReaderDiscovery, SystemReaderDiscovery},
     openpgp::{OpenPgpCardStatus, ops::OpenPgpSlotSession},
 };
 
-pub(super) fn resolve_openpgp_serial(status: &OpenPgpStatus) -> Result<u128, crate::Error> {
-    status.full_serial().ok_or_else(|| {
+pub(super) fn resolve_openpgp_serial(status: &OpenPgpStatus) -> Result<Serial, crate::Error> {
+    status.full_serial().and_then(Serial::new).ok_or_else(|| {
         crate::Error::Other("OpenPGP card did not report a valid serial number".into())
     })
 }
@@ -20,7 +21,7 @@ pub(super) struct OpenPgpStatusView<'a> {
     pub(super) fingerprint_dec: [u8; 20],
     pub(super) fingerprint_aut: [u8; 20],
     pub(super) serial: Option<u32>,
-    pub(super) full_serial: u128,
+    pub(super) full_serial: Serial,
 }
 
 impl<'a> TryFrom<&'a OpenPgpStatus> for OpenPgpStatusView<'a> {

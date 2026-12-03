@@ -13,7 +13,7 @@ use ssh_agent_lib::{
 };
 
 use crate::{
-    card::{CardFilter, CardOperationOutcome, PivCard, PivKeyInfo},
+    card::{CardFilter, CardOperationOutcome, PivCard, PivKeyInfo, Serial},
     pinentry::Applet,
     protocol::ssh::backend::SshApplet,
 };
@@ -22,7 +22,7 @@ use crate::{
 pub(crate) struct PivCachedIdentity {
     slot: Slot,
     key_alg: KeyAlg,
-    serial: u128,
+    serial: Serial,
 }
 
 pub(crate) fn probe_identities(
@@ -210,6 +210,7 @@ fn ssh_public_credentials(
 #[cfg(test)]
 mod tests {
     use super::{PivKeyInfo, key_to_identity, ssh_public_credentials};
+    use crate::Serial;
     use keyroost_piv::{KeyAlg, PublicKey, Slot};
     use ssh_agent_lib::{proto::PublicCredential, ssh_key::public::KeyData};
 
@@ -252,11 +253,11 @@ mod tests {
                 public_key: PublicKey::Ecc {
                     point: vec![0x11; 32],
                 },
-                serial: 87_654_321,
+                serial: Serial::new(87_654_321).unwrap(),
             };
             let (identity, meta) = key_to_identity(info).unwrap();
             assert_eq!(identity.comment, format!("87654321:piv:{expected_slot}"));
-            assert_eq!(meta.serial, 87_654_321);
+            assert_eq!(meta.serial, Serial::new(87_654_321).unwrap());
         }
     }
 }

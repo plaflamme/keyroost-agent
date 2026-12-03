@@ -8,7 +8,10 @@ use std::{
 use ssh_agent_lib::secrecy::{ExposeSecret, SecretBox};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::assuan::{is_cancelled_err, percent_decode, percent_encode};
+use crate::{
+    assuan::{is_cancelled_err, percent_decode, percent_encode},
+    card::Serial,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Applet {
@@ -24,7 +27,7 @@ impl Applet {
         }
     }
 
-    pub(crate) fn format_serial(self, serial: u128) -> String {
+    pub(crate) fn format_serial(self, serial: Serial) -> String {
         match self {
             Self::Piv => serial.to_string(),
             Self::OpenPgp => format!("{serial:08X}"),
@@ -63,7 +66,7 @@ pub(crate) trait Pinentry {
     fn prompt_pin(
         &self,
         applet: Applet,
-        serial: u128,
+        serial: Serial,
         options: PinPromptOptions<'_>,
     ) -> Result<Option<SecretBox<str>>, crate::Error>;
 }
@@ -71,7 +74,7 @@ pub(crate) trait Pinentry {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PinRequest<'a> {
     pub(crate) applet: Applet,
-    pub(crate) serial: u128,
+    pub(crate) serial: Serial,
     pub(crate) allow_cache: bool,
     pub(crate) description: Option<&'a str>,
     pub(crate) env: Option<&'a PinentryEnv>,
@@ -176,7 +179,7 @@ impl<P: Pinentry + Send + Sync> PinProvider for ExternalCachedPinProvider<P> {
             PinVerifyResult::Rejected(_) if use_external_cache => {
                 tracing::debug!(
                     applet = %request.applet,
-                    serial = request.serial,
+                    serial = %request.serial,
                     "PIN from external-cache-enabled pinentry rejected by card, retrying once without external cache"
                 );
                 let Some(retry_pin) = self.pinentry.prompt_pin(
@@ -217,7 +220,7 @@ impl Pinentry for SystemPinentry {
     fn prompt_pin(
         &self,
         applet: Applet,
-        serial: u128,
+        serial: Serial,
         options: PinPromptOptions<'_>,
     ) -> Result<Option<SecretBox<str>>, crate::Error> {
         let binary = self.binary.as_deref().unwrap_or("pinentry");
@@ -370,7 +373,7 @@ fn interact_assuan(
     reader: &mut impl BufRead,
     writer: &mut impl Write,
     applet: Applet,
-    serial: u128,
+    serial: Serial,
     use_external_cache: bool,
     options: PinPromptOptions<'_>,
 ) -> Result<Option<SecretBox<str>>, AssuanError> {
@@ -492,7 +495,7 @@ mod tests {
             &mut reader,
             &mut writer,
             applet,
-            serial,
+            crate::card::Serial::new(serial).unwrap(),
             use_external_cache,
             options,
         )
@@ -809,7 +812,7 @@ mod tests {
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct RecordedPrompt {
         applet: Applet,
-        serial: u128,
+        serial: crate::card::Serial,
         allow_external_cache: bool,
         error: Option<String>,
         description: Option<String>,
@@ -838,7 +841,7 @@ mod tests {
         fn prompt_pin(
             &self,
             applet: Applet,
-            serial: u128,
+            serial: crate::card::Serial,
             options: PinPromptOptions<'_>,
         ) -> Result<Option<super::SecretBox<str>>, crate::Error> {
             self.calls.lock().unwrap().push(RecordedPrompt {
@@ -870,7 +873,7 @@ mod tests {
             .verify_pin(
                 PinRequest {
                     applet: Applet::Piv,
-                    serial: 42,
+                    serial: crate::card::Serial::new(42).unwrap(),
                     allow_cache: true,
                     description: Some("Sign"),
                     env: Some(&env),
@@ -887,7 +890,7 @@ mod tests {
             provider.pinentry().calls(),
             vec![RecordedPrompt {
                 applet: Applet::Piv,
-                serial: 42,
+                serial: crate::card::Serial::new(42).unwrap(),
                 allow_external_cache: false,
                 error: None,
                 description: Some("Sign".to_owned()),
@@ -900,7 +903,7 @@ mod tests {
             .verify_pin(
                 PinRequest {
                     applet: Applet::OpenPgp,
-                    serial: 99,
+                    serial: crate::card::Serial::new(99).unwrap(),
                     allow_cache: true,
                     description: None,
                     env: None,
@@ -921,7 +924,7 @@ mod tests {
             .verify_pin(
                 PinRequest {
                     applet: Applet::Piv,
-                    serial: 1,
+                    serial: crate::card::Serial::new(1).unwrap(),
                     allow_cache: false,
                     description: None,
                     env: None,
@@ -948,7 +951,7 @@ mod tests {
             .verify_pin(
                 PinRequest {
                     applet: Applet::Piv,
-                    serial: 7,
+                    serial: crate::card::Serial::new(7).unwrap(),
                     allow_cache: true,
                     description: Some("Unlock"),
                     env: None,
@@ -973,7 +976,7 @@ mod tests {
             vec![
                 RecordedPrompt {
                     applet: Applet::Piv,
-                    serial: 7,
+                    serial: crate::card::Serial::new(7).unwrap(),
                     allow_external_cache: true,
                     error: None,
                     description: Some("Unlock".to_owned()),
@@ -981,7 +984,7 @@ mod tests {
                 },
                 RecordedPrompt {
                     applet: Applet::Piv,
-                    serial: 7,
+                    serial: crate::card::Serial::new(7).unwrap(),
                     allow_external_cache: false,
                     error: Some("Incorrect PIN".to_owned()),
                     description: Some("Unlock".to_owned()),
@@ -1001,7 +1004,7 @@ mod tests {
             .verify_pin(
                 PinRequest {
                     applet: Applet::OpenPgp,
-                    serial: 11,
+                    serial: crate::card::Serial::new(11).unwrap(),
                     allow_cache: true,
                     description: None,
                     env: None,
@@ -1023,7 +1026,7 @@ mod tests {
             .verify_pin(
                 PinRequest {
                     applet: Applet::OpenPgp,
-                    serial: 11,
+                    serial: crate::card::Serial::new(11).unwrap(),
                     allow_cache: true,
                     description: None,
                     env: None,
@@ -1041,7 +1044,7 @@ mod tests {
             .verify_pin(
                 PinRequest {
                     applet: Applet::Piv,
-                    serial: 11,
+                    serial: crate::card::Serial::new(11).unwrap(),
                     allow_cache: false,
                     description: None,
                     env: None,
@@ -1060,9 +1063,21 @@ mod tests {
 
     #[test]
     fn format_serial_uses_decimal_for_piv_and_8_digit_hex_for_openpgp() {
-        assert_eq!(Applet::Piv.format_serial(126_059_362), "126059362");
-        assert_eq!(Applet::OpenPgp.format_serial(0x0783_8362), "07838362");
-        assert_eq!(Applet::OpenPgp.format_serial(0xDEAD_BEEF), "DEADBEEF");
-        assert_eq!(Applet::OpenPgp.format_serial(42), "0000002A");
+        assert_eq!(
+            Applet::Piv.format_serial(crate::card::Serial::new(126_059_362).unwrap()),
+            "126059362"
+        );
+        assert_eq!(
+            Applet::OpenPgp.format_serial(crate::card::Serial::new(0x0783_8362).unwrap()),
+            "07838362"
+        );
+        assert_eq!(
+            Applet::OpenPgp.format_serial(crate::card::Serial::new(0xDEAD_BEEF).unwrap()),
+            "DEADBEEF"
+        );
+        assert_eq!(
+            Applet::OpenPgp.format_serial(crate::card::Serial::new(42).unwrap()),
+            "0000002A"
+        );
     }
 }

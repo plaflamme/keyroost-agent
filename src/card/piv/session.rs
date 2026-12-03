@@ -5,15 +5,11 @@ use keyroost_piv::{KeyAlg, PinPolicy, Slot, fingerprint::AppletFingerprint};
 use keyroost_transport::{PivSession, PivSessionState, PivStatus, TransportError};
 
 use crate::card::{
+    Serial,
     discovery::{ReaderDiscovery, SystemReaderDiscovery},
     piv::ops::{PivSigner, PivSlotSession},
     worker::TransactionExit,
 };
-
-fn parse_yubikey_serial_str(serial: &str) -> Option<u128> {
-    let parsed = serial.trim().parse::<u128>().ok()?;
-    (parsed != 0).then_some(parsed)
-}
 
 /// Probe the `YubiKey` OTP applet for the hardware serial number outside of any
 /// active PC/SC transaction.
@@ -23,7 +19,7 @@ fn parse_yubikey_serial_str(serial: &str) -> Option<u128> {
 /// This manual probe can be removed once `smith-agent` bumps to a
 /// `keyroost-transport` version containing
 /// <https://github.com/framefilter/keyroost/pull/306>.
-pub(super) fn probe_yubikey_otp_serial(reader: &str) -> Option<u128> {
+pub(super) fn probe_yubikey_otp_serial(reader: &str) -> Option<Serial> {
     if !reader.to_ascii_lowercase().contains("yubikey") {
         return None;
     }
@@ -32,14 +28,14 @@ pub(super) fn probe_yubikey_otp_serial(reader: &str) -> Option<u128> {
         .into_iter()
         .find(|entry| entry.reader_name == reader)
         .and_then(|entry| entry.serial)
-        .and_then(|serial| parse_yubikey_serial_str(&serial))
+        .and_then(|serial| Serial::from_decimal(&serial))
 }
 
 pub(super) fn resolve_piv_serial(
     status: &PivStatus,
-    otp_fallback: Option<u128>,
-) -> Result<u128, crate::Error> {
-    if let Some(serial) = status.serial {
+    otp_fallback: Option<Serial>,
+) -> Result<Serial, crate::Error> {
+    if let Some(serial) = status.serial.and_then(Serial::new) {
         return Ok(serial);
     }
 
@@ -54,7 +50,7 @@ pub(super) fn resolve_piv_serial(
     ) && let Some(serial) = otp_fallback
     {
         tracing::debug!(
-            serial,
+            %serial,
             fingerprint = ?status.applet_fingerprint,
             "resolved PIV card serial from YubiKey OTP applet fallback"
         );
@@ -72,7 +68,7 @@ pub(super) trait PivSessionOpener: Send + Sync {
     fn with_session_transaction(
         &self,
         reader: &str,
-        f: &mut dyn FnMut(&mut dyn PivSlotSession, u128) -> Result<TransactionExit, crate::Error>,
+        f: &mut dyn FnMut(&mut dyn PivSlotSession, Serial) -> Result<TransactionExit, crate::Error>,
     ) -> Result<TransactionExit, crate::Error>;
 
     fn clear_session_states(&self) {}
@@ -80,7 +76,7 @@ pub(super) trait PivSessionOpener: Send + Sync {
 
 pub(super) struct BoundPivSession<'a, 'b> {
     pub(super) session: &'a mut PivSession<'b>,
-    pub(super) otp_fallback: Option<u128>,
+    pub(super) otp_fallback: Option<Serial>,
 }
 
 impl PivSigner for BoundPivSession<'_, '_> {
@@ -99,7 +95,7 @@ impl PivSigner for BoundPivSession<'_, '_> {
 }
 
 impl PivSlotSession for BoundPivSession<'_, '_> {
-    fn refresh(&mut self) -> Result<u128, crate::Error> {
+    fn refresh(&mut self) -> Result<Serial, crate::Error> {
         self.session.refresh()?;
         let status = self.session.status()?;
         resolve_piv_serial(&status, self.otp_fallback)
@@ -141,7 +137,7 @@ impl PivSessionOpener for SystemPivOpener {
     fn with_session_transaction(
         &self,
         reader: &str,
-        f: &mut dyn FnMut(&mut dyn PivSlotSession, u128) -> Result<TransactionExit, crate::Error>,
+        f: &mut dyn FnMut(&mut dyn PivSlotSession, Serial) -> Result<TransactionExit, crate::Error>,
     ) -> Result<TransactionExit, crate::Error> {
         let session_state = self.session_state_for(reader);
         let otp_serial = probe_yubikey_otp_serial(reader);
@@ -210,18 +206,10 @@ fn with_piv_transaction<R>(
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_yubikey_serial_str, resolve_piv_serial};
+    use super::resolve_piv_serial;
+    use crate::card::test_support::serial;
     use keyroost_piv::fingerprint::AppletFingerprint;
     use keyroost_transport::PivStatus;
-
-    #[test]
-    fn parse_yubikey_serial_str_parses_non_zero_and_rejects_invalid() {
-        assert_eq!(parse_yubikey_serial_str("12345678"), Some(12_345_678));
-        assert_eq!(parse_yubikey_serial_str(" 42 \n"), Some(42));
-        assert_eq!(parse_yubikey_serial_str("0"), None);
-        assert_eq!(parse_yubikey_serial_str(""), None);
-        assert_eq!(parse_yubikey_serial_str("not-a-number"), None);
-    }
 
     #[test]
     fn resolve_piv_serial_prefers_status_serial_over_otp_fallback() {
@@ -230,8 +218,8 @@ mod tests {
         status.serial = Some(0xDEAD_BEEF);
 
         assert_eq!(
-            resolve_piv_serial(&status, Some(99_999)).unwrap(),
-            0xDEAD_BEEF
+            resolve_piv_serial(&status, Some(serial(99_999))).unwrap(),
+            serial(0xDEAD_BEEF)
         );
     }
 
@@ -241,8 +229,8 @@ mod tests {
         status.applet_fingerprint = AppletFingerprint::YubiKey;
 
         assert_eq!(
-            resolve_piv_serial(&status, Some(16_909_060)).unwrap(),
-            16_909_060
+            resolve_piv_serial(&status, Some(serial(16_909_060))).unwrap(),
+            serial(16_909_060)
         );
     }
 
@@ -253,8 +241,8 @@ mod tests {
         status.version = Some(vec![4, 3, 7]);
 
         assert_eq!(
-            resolve_piv_serial(&status, Some(16_909_060)).unwrap(),
-            16_909_060
+            resolve_piv_serial(&status, Some(serial(16_909_060))).unwrap(),
+            serial(16_909_060)
         );
     }
 
@@ -262,7 +250,7 @@ mod tests {
     fn resolve_piv_serial_rejects_otp_fallback_for_non_yubikey() {
         let mut status = PivStatus::default();
         status.applet_fingerprint = AppletFingerprint::Token2;
-        let err = resolve_piv_serial(&status, Some(16_909_060)).unwrap_err();
+        let err = resolve_piv_serial(&status, Some(serial(16_909_060))).unwrap_err();
         assert!(
             err.to_string().contains("did not report a serial number"),
             "unexpected error: {err}"

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-use crate::card::{CardOperationOutcome, discovery::SerialReaderMap};
+use crate::card::{CardOperationOutcome, Serial, discovery::SerialReaderMap};
 
 /// Per-reader pool of persistent session handles (workers or session slots).
 pub(super) struct ReaderPool<T> {
@@ -72,7 +72,7 @@ pub(super) async fn route_by_serial<
     DiscFut,
 >(
     serial_map: &SerialReaderMap,
-    expected_serial: Option<u128>,
+    expected_serial: Serial,
     is_skippable: impl Fn(&crate::Error) -> bool,
     list_readers: ListReaders,
     mut exec_on_reader: ExecOnReader,
@@ -82,15 +82,13 @@ where
     ListReaders: FnOnce() -> ListFut,
     ListFut: Future<Output = Result<Vec<String>, crate::Error>>,
     ExecOnReader: FnMut(String) -> ExecFut,
-    ExecFut: Future<Output = Result<(u128, CardOperationOutcome<T>), crate::Error>>,
+    ExecFut: Future<Output = Result<(Serial, CardOperationOutcome<T>), crate::Error>>,
     OnDisconnect: FnMut(String) -> DiscFut,
     DiscFut: Future<Output = ()>,
 {
     let mut skip_reader: Option<String> = None;
 
-    if let Some(serial) = expected_serial
-        && let Some(cached_reader) = serial_map.get(serial)
-    {
+    if let Some(cached_reader) = serial_map.get(expected_serial) {
         match exec_on_reader(cached_reader.clone()).await {
             Ok((actual_serial, CardOperationOutcome::Completed(val))) => {
                 serial_map.record(actual_serial, &cached_reader);
@@ -102,16 +100,16 @@ where
             }
             Ok((actual_serial, CardOperationOutcome::NotFound)) => {
                 serial_map.record(actual_serial, &cached_reader);
-                if actual_serial == serial {
+                if actual_serial == expected_serial {
                     return Ok(CardOperationOutcome::NotFound);
                 }
-                serial_map.invalidate_serial(serial);
+                serial_map.invalidate_serial(expected_serial);
                 skip_reader = Some(cached_reader);
             }
             Err(err) if is_skippable(&err) => {
                 tracing::debug!(
                     reader = %cached_reader,
-                    serial,
+                    %expected_serial,
                     "cached reader failed, re-discovering readers: {err}"
                 );
                 disconnect_reader(cached_reader).await;
@@ -136,7 +134,7 @@ where
             }
             Ok((actual_serial, CardOperationOutcome::NotFound)) => {
                 serial_map.record(actual_serial, &reader);
-                if expected_serial.is_some_and(|expected| expected == actual_serial) {
+                if expected_serial == actual_serial {
                     return Ok(CardOperationOutcome::NotFound);
                 }
             }

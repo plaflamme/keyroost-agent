@@ -2,7 +2,14 @@ use std::sync::Mutex;
 
 use ssh_agent_lib::secrecy::SecretBox;
 
-use crate::pinentry::{Applet, PinPromptOptions, Pinentry, PinentryEnv};
+use crate::{
+    card::Serial,
+    pinentry::{Applet, PinPromptOptions, Pinentry, PinentryEnv},
+};
+
+pub(super) fn serial(value: u128) -> Serial {
+    Serial::new(value).expect("test serial must be non-zero")
+}
 
 pub(super) fn secret(pin: &str) -> SecretBox<str> {
     SecretBox::from(Box::<str>::from(pin))
@@ -51,7 +58,7 @@ impl Pinentry for MockPinentry {
     fn prompt_pin(
         &self,
         _applet: Applet,
-        _serial: u128,
+        _serial: Serial,
         options: PinPromptOptions<'_>,
     ) -> Result<Option<SecretBox<str>>, crate::Error> {
         self.calls.lock().unwrap().push(PromptCall {

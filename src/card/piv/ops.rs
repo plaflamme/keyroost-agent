@@ -2,7 +2,7 @@ use keyroost_piv::{KeyAlg, PinPolicy, Slot};
 use keyroost_transport::TransportError;
 
 use crate::{
-    card::{CardOperationOutcome, piv::PivKeyInfo},
+    card::{CardOperationOutcome, Serial, piv::PivKeyInfo},
     pinentry::{Applet, PinProvider, PinRequest, PinVerifyResult, PinentryEnv},
 };
 
@@ -13,7 +13,7 @@ pub(super) trait PivSigner {
 }
 
 pub(super) trait PivSlotSession: PivSigner {
-    fn refresh(&mut self) -> Result<u128, crate::Error>;
+    fn refresh(&mut self) -> Result<Serial, crate::Error>;
     fn read_certificate(&mut self, slot: Slot) -> Result<Option<Vec<u8>>, TransportError>;
     fn slot_policy(&mut self, slot: Slot) -> Option<(PinPolicy, keyroost_piv::TouchPolicy)>;
 }
@@ -21,7 +21,7 @@ pub(super) trait PivSlotSession: PivSigner {
 pub(super) fn list_keys_in_session(
     slots: &[Slot],
     session: &mut (impl PivSlotSession + ?Sized),
-    serial: u128,
+    serial: Serial,
 ) -> Result<Vec<PivKeyInfo>, crate::Error> {
     let mut keys = Vec::new();
     for &slot in slots {
@@ -40,7 +40,7 @@ pub(super) fn list_keys_in_session(
 fn read_slot_key(
     session: &mut (impl PivSlotSession + ?Sized),
     slot: Slot,
-    serial: u128,
+    serial: Serial,
 ) -> Result<Option<PivKeyInfo>, crate::Error> {
     let Some(cert) = session.read_certificate(slot)? else {
         return Ok(None);
@@ -81,19 +81,17 @@ pub(super) fn sign_raw_in_session(
     session: &mut (impl PivSlotSession + ?Sized),
     slot: Slot,
     key_alg: KeyAlg,
-    current_serial: u128,
-    expected_serial: Option<u128>,
+    current_serial: Serial,
+    expected_serial: Serial,
     prepared: &[u8],
     pin_provider: &dyn PinProvider,
     prompt_desc: Option<&str>,
     prompt_env: Option<&PinentryEnv>,
 ) -> Result<CardOperationOutcome<Vec<u8>>, crate::Error> {
-    if let Some(expected) = expected_serial
-        && current_serial != expected
-    {
+    if current_serial != expected_serial {
         tracing::debug!(
-            expected_serial = expected,
-            current_serial,
+            %expected_serial,
+            %current_serial,
             "PIV card serial changed"
         );
         return Ok(CardOperationOutcome::NotFound);
@@ -150,7 +148,7 @@ fn sign_with_policy(
     alg: KeyAlg,
     prepared: &[u8],
     pin_policy: Option<PinPolicy>,
-    serial: u128,
+    serial: Serial,
     pin_provider: &dyn PinProvider,
     prompt_desc: Option<&str>,
     prompt_env: Option<&PinentryEnv>,
@@ -205,7 +203,10 @@ fn sign_with_policy(
 mod tests {
     use super::{PivSigner, PivSlotSession, sign_raw_in_session, sign_with_policy};
     use crate::{
-        card::{CardOperationOutcome, test_support::MockPinentry},
+        card::{
+            CardOperationOutcome, Serial,
+            test_support::{MockPinentry, serial},
+        },
         pin_cache::MemoryCachedPinProvider,
         pinentry::DirectPinProvider,
     };
@@ -284,7 +285,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Never),
-            1234,
+            serial(1234),
             &provider,
             None,
             None,
@@ -302,7 +303,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Never),
-            1234,
+            serial(1234),
             &provider,
             None,
             None,
@@ -325,7 +326,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Always),
-            1234,
+            serial(1234),
             &provider,
             None,
             None,
@@ -348,7 +349,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Always),
-            1234,
+            serial(1234),
             &provider,
             Some("Custom prompt"),
             None,
@@ -374,7 +375,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Always),
-            1234,
+            serial(1234),
             &provider,
             None,
             None,
@@ -397,7 +398,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Once),
-            1234,
+            serial(1234),
             &provider,
             None,
             None,
@@ -421,7 +422,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Once),
-            1234,
+            serial(1234),
             &provider,
             None,
             None,
@@ -445,7 +446,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Once),
-            1234,
+            serial(1234),
             &provider,
             None,
             None,
@@ -469,7 +470,7 @@ mod tests {
                 KeyAlg::EccP256,
                 b"msg",
                 policy,
-                1234,
+                serial(1234),
                 &provider,
                 None,
                 None,
@@ -488,7 +489,7 @@ mod tests {
                 KeyAlg::EccP256,
                 b"msg",
                 policy,
-                1234,
+                serial(1234),
                 &provider_cached,
                 None,
                 None,
@@ -513,7 +514,7 @@ mod tests {
             KeyAlg::EccP256,
             b"msg",
             Some(PinPolicy::Once),
-            1234,
+            serial(1234),
             &provider,
             None,
             None,
@@ -575,7 +576,7 @@ mod tests {
                 KeyAlg::EccP256,
                 b"msg",
                 Some(PinPolicy::Once),
-                1234,
+                serial(1234),
                 &provider,
                 None,
                 None,
@@ -591,7 +592,7 @@ mod tests {
                 KeyAlg::EccP256,
                 b"msg",
                 Some(PinPolicy::Once),
-                1234,
+                serial(1234),
                 &provider,
                 None,
                 None,
@@ -610,7 +611,7 @@ mod tests {
                 KeyAlg::EccP256,
                 b"msg",
                 Some(PinPolicy::Always),
-                1234,
+                serial(1234),
                 &provider,
                 None,
                 None,
@@ -626,7 +627,7 @@ mod tests {
         signer: MockSigner,
         refreshes: usize,
         cert_reads: usize,
-        refreshed_serial: u128,
+        refreshed_serial: Serial,
         policy: Option<(PinPolicy, keyroost_piv::TouchPolicy)>,
     }
 
@@ -636,7 +637,7 @@ mod tests {
                 signer: MockSigner::new(verified, sign_result),
                 refreshes: 0,
                 cert_reads: 0,
-                refreshed_serial: 42,
+                refreshed_serial: serial(42),
                 policy: Some((PinPolicy::Once, keyroost_piv::TouchPolicy::Never)),
             }
         }
@@ -658,7 +659,7 @@ mod tests {
     }
 
     impl PivSlotSession for MockSlotSession {
-        fn refresh(&mut self) -> Result<u128, crate::Error> {
+        fn refresh(&mut self) -> Result<Serial, crate::Error> {
             self.refreshes += 1;
             Ok(self.refreshed_serial)
         }
@@ -682,8 +683,8 @@ mod tests {
             &mut session,
             Slot::Authentication,
             KeyAlg::Ed25519,
-            42,
-            Some(42),
+            serial(42),
+            serial(42),
             b"challenge",
             &provider,
             None,
@@ -706,8 +707,8 @@ mod tests {
             &mut session,
             Slot::Authentication,
             KeyAlg::Ed25519,
-            99,
-            Some(42),
+            serial(99),
+            serial(42),
             b"challenge",
             &provider,
             None,
@@ -734,8 +735,8 @@ mod tests {
             &mut stale_session,
             Slot::Authentication,
             KeyAlg::Ed25519,
-            42,
-            Some(42),
+            serial(42),
+            serial(42),
             b"challenge",
             &provider,
             None,
@@ -750,8 +751,8 @@ mod tests {
             &mut cancel_session,
             Slot::Authentication,
             KeyAlg::Ed25519,
-            42,
-            Some(42),
+            serial(42),
+            serial(42),
             b"challenge",
             &cancel_provider,
             None,

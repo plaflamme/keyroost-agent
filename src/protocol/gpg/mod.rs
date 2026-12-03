@@ -12,7 +12,7 @@ use tokio::net::UnixListener;
 use tracing::{debug, warn};
 
 use crate::{
-    card::{CardOperationOutcome, OpenPgpCard, OpenPgpCardStatus, OpenPgpKeyInfo},
+    card::{CardOperationOutcome, OpenPgpCard, OpenPgpCardStatus, OpenPgpKeyInfo, Serial},
     idle::IdleTracker,
     pinentry::{PinProvider, PinentryEnv},
     protocol::{BoxFuture, Cache, ProtocolAgent, gpg::keygrip::Keygrip},
@@ -23,7 +23,7 @@ struct GpgCachedKey {
     slot: KeyCrt,
     attrs: AlgorithmAttributes,
     aid: Vec<u8>,
-    serial: u128,
+    serial: Serial,
 }
 
 type GpgKeyCache = Cache<Keygrip, GpgCachedKey>;
@@ -41,7 +41,7 @@ pub(crate) trait GpgCardBackend: Clone + Send + Sync + 'static {
     fn sign_raw(
         &self,
         slot: KeyCrt,
-        expected_serial: u128,
+        expected_serial: Serial,
         data: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
@@ -49,7 +49,7 @@ pub(crate) trait GpgCardBackend: Clone + Send + Sync + 'static {
 
     fn decrypt_rsa(
         &self,
-        expected_serial: u128,
+        expected_serial: Serial,
         cryptogram: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
@@ -57,7 +57,7 @@ pub(crate) trait GpgCardBackend: Clone + Send + Sync + 'static {
 
     fn decrypt_ecdh(
         &self,
-        expected_serial: u128,
+        expected_serial: Serial,
         ephemeral_point: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
@@ -81,7 +81,7 @@ impl GpgCardBackend for OpenPgpCard {
     fn sign_raw(
         &self,
         slot: KeyCrt,
-        expected_serial: u128,
+        expected_serial: Serial,
         data: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
@@ -91,7 +91,7 @@ impl GpgCardBackend for OpenPgpCard {
 
     fn decrypt_rsa(
         &self,
-        expected_serial: u128,
+        expected_serial: Serial,
         cryptogram: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
@@ -101,7 +101,7 @@ impl GpgCardBackend for OpenPgpCard {
 
     fn decrypt_ecdh(
         &self,
-        expected_serial: u128,
+        expected_serial: Serial,
         ephemeral_point: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,

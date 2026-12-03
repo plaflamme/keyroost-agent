@@ -9,7 +9,7 @@ use keyroost_transport::{OpenPgpSession, OpenPgpStatus, TransportError};
 use crate::{
     ConnectionMode,
     card::{
-        CardFilter, CardOperationOutcome,
+        CardFilter, CardOperationOutcome, Serial,
         discovery::{ReaderDiscovery, SystemReaderDiscovery},
         executor::{CardDriver, CardExecutor},
         worker::{
@@ -38,7 +38,7 @@ pub struct OpenPgpKeyInfo {
     pub(crate) aid: Vec<u8>,
     #[allow(dead_code)]
     pub(crate) serial: Option<u32>,
-    pub(crate) full_serial: u128,
+    pub(crate) full_serial: Serial,
 }
 
 /// Read-only snapshot of an `OpenPGP` card's status metadata.
@@ -59,7 +59,7 @@ pub struct OpenPgpCardStatus {
     #[allow(dead_code)]
     pub(crate) serial: Option<u32>,
     #[allow(dead_code)]
-    pub(crate) full_serial: u128,
+    pub(crate) full_serial: Serial,
 }
 
 impl OpenPgpCardStatus {
@@ -90,29 +90,29 @@ enum OpenPgpRequest {
     },
     ListKeys {
         slots: Vec<KeyCrt>,
-        reply: WorkerReply<(u128, Vec<OpenPgpKeyInfo>)>,
+        reply: WorkerReply<(Serial, Vec<OpenPgpKeyInfo>)>,
     },
     SignRaw {
         slot: KeyCrt,
-        expected_serial: Option<u128>,
+        expected_serial: Serial,
         data: Vec<u8>,
         prompt_desc: Option<String>,
         prompt_env: Option<Box<PinentryEnv>>,
-        reply: WorkerReply<(u128, CardOperationOutcome<Vec<u8>>)>,
+        reply: WorkerReply<(Serial, CardOperationOutcome<Vec<u8>>)>,
     },
     DecryptRsa {
-        expected_serial: Option<u128>,
+        expected_serial: Serial,
         cryptogram: Vec<u8>,
         prompt_desc: Option<String>,
         prompt_env: Option<Box<PinentryEnv>>,
-        reply: WorkerReply<(u128, CardOperationOutcome<Vec<u8>>)>,
+        reply: WorkerReply<(Serial, CardOperationOutcome<Vec<u8>>)>,
     },
     DecryptEcdh {
-        expected_serial: Option<u128>,
+        expected_serial: Serial,
         ephemeral_point: Vec<u8>,
         prompt_desc: Option<String>,
         prompt_env: Option<Box<PinentryEnv>>,
-        reply: WorkerReply<(u128, CardOperationOutcome<Vec<u8>>)>,
+        reply: WorkerReply<(Serial, CardOperationOutcome<Vec<u8>>)>,
     },
 }
 
@@ -434,7 +434,7 @@ impl OpenPgpCard {
     pub(crate) async fn sign_raw(
         &self,
         slot: KeyCrt,
-        expected_serial: u128,
+        expected_serial: Serial,
         data: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
@@ -453,7 +453,7 @@ impl OpenPgpCard {
 
     pub(crate) async fn decrypt_rsa(
         &self,
-        expected_serial: u128,
+        expected_serial: Serial,
         cryptogram: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
@@ -473,7 +473,7 @@ impl OpenPgpCard {
 
     pub(crate) async fn decrypt_ecdh(
         &self,
-        expected_serial: u128,
+        expected_serial: Serial,
         ephemeral_point: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
@@ -500,7 +500,10 @@ mod tests {
         session::BoxedOpenPgpSession,
     };
     use crate::{
-        card::test_support::{MockPinentry, secret},
+        card::{
+            Serial,
+            test_support::{MockPinentry, secret, serial},
+        },
         pin_cache::MemoryCachedPinProvider,
         pinentry::{Applet, DirectPinProvider},
     };
@@ -519,7 +522,7 @@ mod tests {
 
     #[derive(Clone)]
     struct MockOpenPgpReaderEntry {
-        serial: u128,
+        serial: Serial,
         pubkey_byte: u8,
         sig_byte: u8,
         dec_byte: u8,
@@ -530,9 +533,9 @@ mod tests {
     struct MockOpenPgpOpenerState {
         readers: Vec<(String, MockOpenPgpReaderEntry)>,
         open_counts: std::collections::HashMap<String, usize>,
-        sign_calls: Vec<(String, u128)>,
-        decrypt_calls: Vec<(String, u128)>,
-        verify_calls: Vec<(String, u128)>,
+        sign_calls: Vec<(String, Serial)>,
+        decrypt_calls: Vec<(String, Serial)>,
+        verify_calls: Vec<(String, Serial)>,
     }
 
     struct MockOpenPgpOpener {
@@ -566,15 +569,15 @@ mod tests {
                 .unwrap_or(&0)
         }
 
-        fn sign_calls(&self) -> Vec<(String, u128)> {
+        fn sign_calls(&self) -> Vec<(String, Serial)> {
             self.state.lock().unwrap().sign_calls.clone()
         }
 
-        fn decrypt_calls(&self) -> Vec<(String, u128)> {
+        fn decrypt_calls(&self) -> Vec<(String, Serial)> {
             self.state.lock().unwrap().decrypt_calls.clone()
         }
 
-        fn verify_calls(&self) -> Vec<(String, u128)> {
+        fn verify_calls(&self) -> Vec<(String, Serial)> {
             self.state.lock().unwrap().verify_calls.clone()
         }
     }
@@ -730,7 +733,7 @@ mod tests {
                 tries_rc: 0,
                 tries_pw3: 3,
                 signature_count: Some(1),
-                serial: u32::try_from(entry.serial).ok(),
+                serial: u32::try_from(entry.serial.get()).ok(),
                 full_serial: entry.serial,
             };
             let session = MockOpenOpenPgpSession {
@@ -745,13 +748,13 @@ mod tests {
     }
 
     fn mock_openpgp_entry(
-        serial: u128,
+        s: u128,
         pubkey_byte: u8,
         sig_byte: u8,
         dec_byte: u8,
     ) -> MockOpenPgpReaderEntry {
         MockOpenPgpReaderEntry {
-            serial,
+            serial: serial(s),
             pubkey_byte,
             sig_byte,
             dec_byte,
@@ -796,16 +799,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(keys.len(), 4);
-        assert_eq!(keys[0].full_serial, 0x1001);
-        assert_eq!(keys[1].full_serial, 0x1001);
-        assert_eq!(keys[2].full_serial, 0x2002);
-        assert_eq!(keys[3].full_serial, 0x2002);
+        assert_eq!(keys[0].full_serial, serial(0x1001));
+        assert_eq!(keys[1].full_serial, serial(0x1001));
+        assert_eq!(keys[2].full_serial, serial(0x2002));
+        assert_eq!(keys[3].full_serial, serial(0x2002));
         assert_eq!(opener.open_count("Other Reader 01 00"), 0);
 
         // card_status deterministically selects the first matching OpenPGP reader.
         let status = card.card_status().await.unwrap();
         assert_eq!(status.reader, "Yubico YubiKey CCID 00 00");
-        assert_eq!(status.full_serial, 0x1001);
+        assert_eq!(status.full_serial, serial(0x1001));
     }
 
     #[tokio::test]
@@ -830,13 +833,13 @@ mod tests {
             .unwrap();
 
         let sig = card
-            .sign_raw(KeyCrt::Auth, 0x2002, b"msg", None, None)
+            .sign_raw(KeyCrt::Auth, serial(0x2002), b"msg", None, None)
             .await
             .unwrap();
         assert_eq!(sig, CardOperationOutcome::Completed(vec![0xBB; 64]));
         assert_eq!(
             opener.sign_calls(),
-            vec![("Yubico YubiKey CCID 01 00".to_owned(), 0x2002)]
+            vec![("Yubico YubiKey CCID 01 00".to_owned(), serial(0x2002))]
         );
 
         // Simulate reader index drift: card 0x2002 moves from 01 00 to 02 00.
@@ -846,16 +849,16 @@ mod tests {
         ]);
 
         let dec = card
-            .decrypt_ecdh(0x2002, &[0x40; 32], None, None)
+            .decrypt_ecdh(serial(0x2002), &[0x40; 32], None, None)
             .await
             .unwrap();
         assert_eq!(dec, CardOperationOutcome::Completed(vec![0x2B; 32]));
         assert_eq!(
             opener.decrypt_calls(),
-            vec![("Yubico YubiKey CCID 02 00".to_owned(), 0x2002)]
+            vec![("Yubico YubiKey CCID 02 00".to_owned(), serial(0x2002))]
         );
         assert_eq!(
-            card.executor.serial_map().get(0x2002).as_deref(),
+            card.executor.serial_map().get(serial(0x2002)).as_deref(),
             Some("Yubico YubiKey CCID 02 00")
         );
     }
@@ -875,7 +878,7 @@ mod tests {
             None,
         );
         let pin_provider = Arc::new(pin_provider);
-        pin_provider.seed_pin(Applet::OpenPgp, 0x2002, secret("222222"));
+        pin_provider.seed_pin(Applet::OpenPgp, serial(0x2002), secret("222222"));
 
         let card = super::OpenPgpCard::with_opener(
             super::CardFilter::default(),
@@ -890,12 +893,12 @@ mod tests {
         opener.set_readers(vec![("Yubico YubiKey CCID 01 00".to_owned(), entry_a)]);
 
         let outcome = card
-            .sign_raw(KeyCrt::Auth, 0x2002, b"msg", None, None)
+            .sign_raw(KeyCrt::Auth, serial(0x2002), b"msg", None, None)
             .await
             .unwrap();
         assert_eq!(outcome, CardOperationOutcome::NotFound);
-        assert_eq!(opener.verify_calls(), Vec::<(String, u128)>::new());
-        assert_eq!(opener.sign_calls(), Vec::<(String, u128)>::new());
+        assert_eq!(opener.verify_calls(), Vec::<(String, Serial)>::new());
+        assert_eq!(opener.sign_calls(), Vec::<(String, Serial)>::new());
         assert_eq!(pin_provider.pinentry().prompts(), 0);
     }
 
@@ -926,11 +929,11 @@ mod tests {
 
         // Signing on both cards reuses their already-open persistent sessions.
         let sig_a = card
-            .sign_raw(KeyCrt::Auth, 0x1001, b"msg-a", None, None)
+            .sign_raw(KeyCrt::Auth, serial(0x1001), b"msg-a", None, None)
             .await
             .unwrap();
         let sig_b = card
-            .sign_raw(KeyCrt::Auth, 0x2002, b"msg-b", None, None)
+            .sign_raw(KeyCrt::Auth, serial(0x2002), b"msg-b", None, None)
             .await
             .unwrap();
         assert_eq!(sig_a, CardOperationOutcome::Completed(vec![0xAA; 64]));
@@ -940,8 +943,8 @@ mod tests {
 
         // Disconnect tears down both persistent sessions and clears the serial map.
         card.disconnect().await;
-        assert_eq!(card.executor.serial_map().get(0x1001), None);
-        assert_eq!(card.executor.serial_map().get(0x2002), None);
+        assert_eq!(card.executor.serial_map().get(serial(0x1001)), None);
+        assert_eq!(card.executor.serial_map().get(serial(0x2002)), None);
 
         // Next list_keys opens fresh persistent sessions on both readers.
         let _ = card.list_keys(&[KeyCrt::Auth]).await.unwrap();
@@ -960,7 +963,7 @@ mod tests {
 
         let pin_provider = Arc::new(DirectPinProvider::new(MockPinentry::new(Some("123456"))));
         let card = super::OpenPgpCard::with_opener(
-            super::CardFilter::new(None, Some(0x2002)),
+            super::CardFilter::new(None, Some(serial(0x2002))),
             Arc::clone(&pin_provider) as Arc<dyn crate::pinentry::PinProvider>,
             crate::ConnectionMode::Ephemeral,
             Arc::clone(&opener) as Arc<dyn super::OpenPgpSessionOpener>,
@@ -972,19 +975,19 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(keys.len(), 2);
-        assert!(keys.iter().all(|key| key.full_serial == 0x2002));
+        assert!(keys.iter().all(|key| key.full_serial == serial(0x2002)));
         let status = card.card_status().await.unwrap();
-        assert_eq!(status.full_serial, 0x2002);
+        assert_eq!(status.full_serial, serial(0x2002));
         assert_eq!(status.reader, "Yubico YubiKey CCID 01 00");
 
         // Targeting non-pinned serial 0x1001 returns NotFound without touching pinentry.
         let mismatch = card
-            .sign_raw(KeyCrt::Auth, 0x1001, b"msg", None, None)
+            .sign_raw(KeyCrt::Auth, serial(0x1001), b"msg", None, None)
             .await
             .unwrap();
         assert_eq!(mismatch, CardOperationOutcome::NotFound);
         assert_eq!(pin_provider.pinentry().prompts(), 0);
-        assert_eq!(opener.verify_calls(), Vec::<(String, u128)>::new());
+        assert_eq!(opener.verify_calls(), Vec::<(String, Serial)>::new());
 
         // Moving pinned card 0x2002 to reader 02 00 still works.
         opener.set_readers(vec![
@@ -992,13 +995,13 @@ mod tests {
             ("Yubico YubiKey CCID 02 00".to_owned(), entry_b),
         ]);
         let dec = card
-            .decrypt_ecdh(0x2002, &[0x40; 32], None, None)
+            .decrypt_ecdh(serial(0x2002), &[0x40; 32], None, None)
             .await
             .unwrap();
         assert_eq!(dec, CardOperationOutcome::Completed(vec![0x2B; 32]));
         assert_eq!(
             opener.decrypt_calls(),
-            vec![("Yubico YubiKey CCID 02 00".to_owned(), 0x2002)]
+            vec![("Yubico YubiKey CCID 02 00".to_owned(), serial(0x2002))]
         );
 
         // Unplugging pinned card 0x2002 leaves only 0x1001: list_keys is empty, card_status fails,
@@ -1009,7 +1012,7 @@ mod tests {
         assert!(card.list_keys(&[KeyCrt::Auth]).await.unwrap().is_empty());
         assert!(card.card_status().await.is_err());
         let missing = card
-            .sign_raw(KeyCrt::Auth, 0x2002, b"msg2", None, None)
+            .sign_raw(KeyCrt::Auth, serial(0x2002), b"msg2", None, None)
             .await
             .unwrap();
         assert_eq!(missing, CardOperationOutcome::NotFound);

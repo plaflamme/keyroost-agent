@@ -3,7 +3,7 @@ use keyroost_transport::{OpenPgpSession, TransportError};
 
 use crate::{
     card::{
-        CardOperationOutcome,
+        CardOperationOutcome, Serial,
         openpgp::{OpenPgpKeyInfo, session::OpenPgpStatusView},
     },
     pinentry::{Applet, PinProvider, PinRequest, PinVerifyResult, PinentryEnv},
@@ -153,7 +153,7 @@ fn classify_openpgp_verify(
 fn execute_with_pin<S: OpenPgpOps + ?Sized>(
     ops: &mut S,
     pw_ref: u8,
-    serial: u128,
+    serial: Serial,
     pin_provider: &dyn PinProvider,
     prompt_desc: Option<&str>,
     prompt_env: Option<&PinentryEnv>,
@@ -188,19 +188,17 @@ fn execute_with_pin<S: OpenPgpOps + ?Sized>(
 fn execute_checked<S: OpenPgpOps + ?Sized>(
     ops: &mut S,
     pw_ref: u8,
-    current_serial: u128,
-    expected_serial: Option<u128>,
+    current_serial: Serial,
+    expected_serial: Serial,
     pin_provider: &dyn PinProvider,
     prompt_desc: Option<&str>,
     prompt_env: Option<&PinentryEnv>,
     op: impl FnMut(&mut S) -> Result<Vec<u8>, TransportError>,
 ) -> Result<CardOperationOutcome<Vec<u8>>, crate::Error> {
-    if let Some(expected) = expected_serial
-        && current_serial != expected
-    {
+    if current_serial != expected_serial {
         tracing::debug!(
-            expected_serial = expected,
-            current_serial,
+            %expected_serial,
+            %current_serial,
             "OpenPGP card serial changed"
         );
         return Ok(CardOperationOutcome::NotFound);
@@ -229,8 +227,8 @@ fn execute_checked<S: OpenPgpOps + ?Sized>(
 pub(super) fn sign_raw_in_session(
     ops: &mut (impl OpenPgpOps + ?Sized),
     slot: KeyCrt,
-    current_serial: u128,
-    expected_serial: Option<u128>,
+    current_serial: Serial,
+    expected_serial: Serial,
     data: &[u8],
     pin_provider: &dyn PinProvider,
     prompt_desc: Option<&str>,
@@ -264,8 +262,8 @@ pub(super) fn sign_raw_in_session(
 
 pub(super) fn decrypt_rsa_in_session(
     ops: &mut (impl OpenPgpOps + ?Sized),
-    current_serial: u128,
-    expected_serial: Option<u128>,
+    current_serial: Serial,
+    expected_serial: Serial,
     cryptogram: &[u8],
     pin_provider: &dyn PinProvider,
     prompt_desc: Option<&str>,
@@ -285,8 +283,8 @@ pub(super) fn decrypt_rsa_in_session(
 
 pub(super) fn decrypt_ecdh_in_session(
     ops: &mut (impl OpenPgpOps + ?Sized),
-    current_serial: u128,
-    expected_serial: Option<u128>,
+    current_serial: Serial,
+    expected_serial: Serial,
     ephemeral_point: &[u8],
     pin_provider: &dyn PinProvider,
     prompt_desc: Option<&str>,
@@ -314,7 +312,7 @@ mod tests {
         card::{
             CardOperationOutcome,
             openpgp::session::OpenPgpStatusView,
-            test_support::{MockPinentry, PromptCall},
+            test_support::{MockPinentry, PromptCall, serial},
         },
         pin_cache::MemoryCachedPinProvider,
         pinentry::{DirectPinProvider, PinProvider, PinentryEnv},
@@ -445,7 +443,7 @@ mod tests {
         ops: &mut impl OpenPgpOps,
         slot: KeyCrt,
         prepared: &[u8],
-        serial: u128,
+        serial: crate::card::Serial,
         pin_provider: &dyn PinProvider,
     ) -> Result<Option<Vec<u8>>, crate::Error> {
         let pw_ref = match slot {
@@ -476,8 +474,14 @@ mod tests {
     fn already_verified_card_signs_without_prompting() {
         let mut signer = MockOps::new(true, vec![1, 2, 3]);
         let provider = DirectPinProvider::new(MockPinentry::new(Some("123456")));
-        let res =
-            sign_with_pin_helper(&mut signer, KeyCrt::Sign, b"digest", 1234, &provider).unwrap();
+        let res = sign_with_pin_helper(
+            &mut signer,
+            KeyCrt::Sign,
+            b"digest",
+            serial(1234),
+            &provider,
+        )
+        .unwrap();
 
         assert_eq!(res, Some(vec![1, 2, 3]));
         assert_eq!(provider.pinentry().prompts(), 0);
@@ -491,7 +495,7 @@ mod tests {
             &mut auth_signer,
             KeyCrt::Auth,
             b"digest",
-            1234,
+            serial(1234),
             &auth_provider,
         )
         .unwrap();
@@ -507,8 +511,14 @@ mod tests {
     fn sign_slot_verifies_pw1_sign_and_retries_pso_sign() {
         let mut signer = MockOps::new(false, vec![1, 2, 3]);
         let provider = DirectPinProvider::new(MockPinentry::new(Some("123456")));
-        let res =
-            sign_with_pin_helper(&mut signer, KeyCrt::Sign, b"digest", 1234, &provider).unwrap();
+        let res = sign_with_pin_helper(
+            &mut signer,
+            KeyCrt::Sign,
+            b"digest",
+            serial(1234),
+            &provider,
+        )
+        .unwrap();
 
         assert_eq!(res, Some(vec![1, 2, 3]));
         assert_eq!(provider.pinentry().prompts(), 1);
@@ -521,8 +531,14 @@ mod tests {
     fn auth_slot_verifies_pw1_other_and_retries_internal_authenticate() {
         let mut signer = MockOps::new(false, vec![4, 5, 6]);
         let provider = DirectPinProvider::new(MockPinentry::new(Some("123456")));
-        let res =
-            sign_with_pin_helper(&mut signer, KeyCrt::Auth, b"digest", 1234, &provider).unwrap();
+        let res = sign_with_pin_helper(
+            &mut signer,
+            KeyCrt::Auth,
+            b"digest",
+            serial(1234),
+            &provider,
+        )
+        .unwrap();
 
         assert_eq!(res, Some(vec![4, 5, 6]));
         assert_eq!(provider.pinentry().prompts(), 1);
@@ -535,8 +551,14 @@ mod tests {
     fn cancelled_pin_returns_none_without_verifying() {
         let mut signer = MockOps::new(false, vec![7, 8, 9]);
         let provider = DirectPinProvider::new(MockPinentry::new(None));
-        let res =
-            sign_with_pin_helper(&mut signer, KeyCrt::Auth, b"digest", 1234, &provider).unwrap();
+        let res = sign_with_pin_helper(
+            &mut signer,
+            KeyCrt::Auth,
+            b"digest",
+            serial(1234),
+            &provider,
+        )
+        .unwrap();
 
         assert_eq!(res, None);
         assert_eq!(provider.pinentry().prompts(), 1);
@@ -555,8 +577,14 @@ mod tests {
         });
         let provider = DirectPinProvider::new(MockPinentry::new(Some("123456")));
 
-        let err = sign_with_pin_helper(&mut signer, KeyCrt::Auth, b"digest", 1234, &provider)
-            .unwrap_err();
+        let err = sign_with_pin_helper(
+            &mut signer,
+            KeyCrt::Auth,
+            b"digest",
+            serial(1234),
+            &provider,
+        )
+        .unwrap_err();
 
         assert!(matches!(err, crate::Error::Other(_)));
         assert_eq!(provider.pinentry().prompts(), 0);
@@ -613,13 +641,15 @@ mod tests {
 
         let mut ops1 = MockOps::new(false, vec![1, 2, 3]);
         assert_eq!(
-            sign_with_pin_helper(&mut ops1, KeyCrt::Sign, b"digest", 1234, &provider).unwrap(),
+            sign_with_pin_helper(&mut ops1, KeyCrt::Sign, b"digest", serial(1234), &provider)
+                .unwrap(),
             Some(vec![1, 2, 3])
         );
 
         let mut ops2 = MockOps::new(false, vec![4, 5, 6]);
         assert_eq!(
-            sign_with_pin_helper(&mut ops2, KeyCrt::Auth, b"digest", 1234, &provider).unwrap(),
+            sign_with_pin_helper(&mut ops2, KeyCrt::Auth, b"digest", serial(1234), &provider)
+                .unwrap(),
             Some(vec![4, 5, 6])
         );
         assert_eq!(provider.pinentry().prompts(), 1);
@@ -706,7 +736,7 @@ mod tests {
             fingerprint_dec: [0x22; 20],
             fingerprint_aut: [0x33; 20],
             serial: Some(0x0102_0304),
-            full_serial: 0x0102_0304,
+            full_serial: serial(0x0102_0304),
         };
 
         let mut session = MockSlotSession::new(true, vec![]);
@@ -737,7 +767,7 @@ mod tests {
         assert_eq!(keys[0].fingerprint, [0x11; 20]);
         assert_eq!(keys[0].aid, aid);
         assert_eq!(keys[0].serial, Some(0x0102_0304));
-        assert_eq!(keys[0].full_serial, 0x0102_0304);
+        assert_eq!(keys[0].full_serial, serial(0x0102_0304));
         assert_eq!(
             keys[0].attrs,
             AlgorithmAttributes::Ecc {
@@ -771,8 +801,8 @@ mod tests {
         let mismatch = sign_raw_in_session(
             &mut ops,
             KeyCrt::Auth,
-            88,
-            Some(77),
+            serial(88),
+            serial(77),
             b"challenge",
             &provider,
             None,
@@ -792,8 +822,8 @@ mod tests {
         let stale = sign_raw_in_session(
             &mut stale_ops,
             KeyCrt::Auth,
-            77,
-            Some(77),
+            serial(77),
+            serial(77),
             b"challenge",
             &provider,
             None,
@@ -808,8 +838,8 @@ mod tests {
         let cancelled = sign_raw_in_session(
             &mut cancel_ops,
             KeyCrt::Auth,
-            77,
-            Some(77),
+            serial(77),
+            serial(77),
             b"challenge",
             &cancel_provider,
             None,
@@ -831,8 +861,8 @@ mod tests {
 
         let outcome = decrypt_rsa_in_session(
             &mut ops,
-            42,
-            Some(42),
+            serial(42),
+            serial(42),
             b"rsa-cryptogram",
             &provider,
             Some("Decrypt message"),
@@ -865,7 +895,16 @@ mod tests {
         let mut ops = MockOps::new(true, b"plain".to_vec());
 
         assert_eq!(
-            decrypt_rsa_in_session(&mut ops, 99, Some(42), b"ct", &provider, None, None).unwrap(),
+            decrypt_rsa_in_session(
+                &mut ops,
+                serial(99),
+                serial(42),
+                b"ct",
+                &provider,
+                None,
+                None
+            )
+            .unwrap(),
             CardOperationOutcome::NotFound
         );
         assert_eq!(ops.rsa_decrypts, 0);
@@ -877,8 +916,16 @@ mod tests {
             sw2: 0x88,
         });
         assert_eq!(
-            decrypt_rsa_in_session(&mut stale_ops, 42, Some(42), b"ct", &provider, None, None)
-                .unwrap(),
+            decrypt_rsa_in_session(
+                &mut stale_ops,
+                serial(42),
+                serial(42),
+                b"ct",
+                &provider,
+                None,
+                None
+            )
+            .unwrap(),
             CardOperationOutcome::NotFound
         );
 
@@ -887,8 +934,8 @@ mod tests {
         assert_eq!(
             decrypt_rsa_in_session(
                 &mut cancel_ops,
-                42,
-                Some(42),
+                serial(42),
+                serial(42),
                 b"ct",
                 &cancel_provider,
                 None,
@@ -910,8 +957,8 @@ mod tests {
 
         let outcome = decrypt_ecdh_in_session(
             &mut ops,
-            77,
-            Some(77),
+            serial(77),
+            serial(77),
             &[0x40; 33],
             &provider,
             Some("Decrypt ECDH"),
@@ -938,8 +985,8 @@ mod tests {
         let mut ops2 = MockOps::new(false, vec![0x66; 32]);
         let outcome2 = decrypt_ecdh_in_session(
             &mut ops2,
-            77,
-            Some(77),
+            serial(77),
+            serial(77),
             &[0x41; 33],
             &provider,
             Some("Decrypt ECDH"),

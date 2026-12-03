@@ -23,6 +23,7 @@ mod pin_cache;
 mod pinentry;
 mod protocol;
 
+pub use crate::card::Serial;
 pub(crate) use crate::error::Error;
 use crate::{
     card::{OpenPgpCard, PivCard},
@@ -295,7 +296,7 @@ pub struct PivOptions {
     /// Optional card serial number to pin this backend to.
     ///
     /// When `Some(serial)`, only the PIV card reporting `serial` is exposed or used.
-    pub serial: Option<u128>,
+    pub serial: Option<Serial>,
     /// Optional explicit list of PIV slots to expose.
     ///
     /// When `None`, the default slot set (`Authentication`, `CardAuthentication`,
@@ -328,7 +329,7 @@ impl PivOptions {
 
     /// Pin this backend to a specific PIV card serial number.
     #[must_use]
-    pub const fn with_serial(mut self, serial: u128) -> Self {
+    pub const fn with_serial(mut self, serial: Serial) -> Self {
         self.serial = Some(serial);
         self
     }
@@ -351,7 +352,7 @@ pub struct OpenPgpOptions {
     /// Optional card serial number to pin this backend to.
     ///
     /// When `Some(serial)`, only the `OpenPGP` card reporting `serial` is exposed or used.
-    pub serial: Option<u128>,
+    pub serial: Option<Serial>,
 }
 
 impl OpenPgpOptions {
@@ -377,13 +378,13 @@ impl OpenPgpOptions {
 
     /// Pin this backend to a specific `OpenPGP` card serial number.
     #[must_use]
-    pub const fn with_serial(mut self, serial: u128) -> Self {
+    pub const fn with_serial(mut self, serial: Serial) -> Self {
         self.serial = Some(serial);
         self
     }
 }
 
-/// Parse a smart-card serial number into a non-zero `u128`.
+/// Parse a smart-card serial number into a [`Serial`].
 ///
 /// Accepts plain decimal integers (for example `12345678`) or `0x`/`0X`-prefixed
 /// hexadecimal integers (for example `0x37806840` or 16-byte Nitrokey serials).
@@ -396,39 +397,8 @@ impl OpenPgpOptions {
 ///
 /// Returns an error message if `s` is empty, zero, contains invalid characters,
 /// or overflows `u128`.
-pub fn parse_serial(s: &str) -> Result<u128, String> {
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
-        return Err("card serial cannot be empty".to_owned());
-    }
-
-    let parsed = if let Some(hex) = trimmed
-        .strip_prefix("0x")
-        .or_else(|| trimmed.strip_prefix("0X"))
-    {
-        if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(format!(
-                "invalid hexadecimal card serial '{s}': expected 0x followed by hex digits"
-            ));
-        }
-        u128::from_str_radix(hex, 16)
-            .map_err(|_| format!("invalid card serial '{s}': value too large"))?
-    } else {
-        if !trimmed.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(format!(
-                "invalid card serial '{s}': expected a decimal integer or 0x-prefixed hex value"
-            ));
-        }
-        trimmed
-            .parse::<u128>()
-            .map_err(|_| format!("invalid card serial '{s}': value too large"))?
-    };
-
-    if parsed == 0 {
-        return Err("card serial must be non-zero".to_owned());
-    }
-
-    Ok(parsed)
+pub fn parse_serial(s: &str) -> Result<Serial, String> {
+    s.parse()
 }
 
 /// Parse a PIV slot identifier or name into a [`PivSlot`].
@@ -885,6 +855,7 @@ mod tests {
         ProtocolListeners, ProtocolSockets, parse_duration, parse_gpg_version, parse_serial,
         run_protocols, run_with_listeners,
     };
+    use crate::Serial;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -900,16 +871,22 @@ mod tests {
 
     #[test]
     fn parse_serial_accepts_decimal_and_hex_and_rejects_zero_and_invalid() {
-        assert_eq!(parse_serial("12345678"), Ok(12_345_678));
-        assert_eq!(parse_serial(" 42 "), Ok(42));
-        assert_eq!(parse_serial("0x37806840"), Ok(0x3780_6840));
+        assert_eq!(
+            parse_serial("12345678"),
+            Ok(Serial::new(12_345_678).unwrap())
+        );
+        assert_eq!(parse_serial(" 42 "), Ok(Serial::new(42).unwrap()));
+        assert_eq!(
+            parse_serial("0x37806840"),
+            Ok(Serial::new(0x3780_6840).unwrap())
+        );
         assert_eq!(
             parse_serial("0X000102030405060708090a0b0c0d0e0f"),
-            Ok(0x0001_0203_0405_0607_0809_0a0b_0c0d_0e0f)
+            Ok(Serial::new(0x0001_0203_0405_0607_0809_0a0b_0c0d_0e0f).unwrap())
         );
         assert_eq!(
             parse_serial("0xffffffffffffffffffffffffffffffff"),
-            Ok(u128::MAX)
+            Ok(Serial::new(u128::MAX).unwrap())
         );
 
         for invalid in [

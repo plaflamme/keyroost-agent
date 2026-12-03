@@ -13,7 +13,7 @@ use crate::{
         GPG_ERR_NOT_IMPLEMENTED, GPG_ERR_SOURCE_GPGAGENT, GPG_ERR_UNKNOWN_COMMAND, MAX_LINE_LEN,
         gpg_err_make, hex_value, percent_decode, percent_decode_bytes,
     },
-    card::CardOperationOutcome,
+    card::{CardOperationOutcome, Serial},
     idle::IdleTracker,
     pinentry::{PinProvider, PinentryEnv},
     protocol::gpg::{
@@ -1063,7 +1063,7 @@ impl DecryptOpError {
 async fn run_decrypt_op<C: GpgCardBackend>(
     card: &C,
     attrs: AlgorithmAttributes,
-    expected_serial: u128,
+    expected_serial: Serial,
     enc_val: &EncVal,
     prompt_desc: Option<&str>,
     prompt_env: Option<&PinentryEnv>,
@@ -1370,7 +1370,7 @@ mod tests {
             fingerprint: [0x11; 20],
             aid: test_aid(),
             serial: Some(u32::try_from(serial).unwrap_or(0)),
-            full_serial: serial,
+            full_serial: Serial::new(serial).unwrap(),
         };
         (info, kg)
     }
@@ -1392,7 +1392,7 @@ mod tests {
             fingerprint: [0x22; 20],
             aid: test_aid(),
             serial: Some(u32::try_from(serial).unwrap_or(0)),
-            full_serial: serial,
+            full_serial: Serial::new(serial).unwrap(),
         };
         (info, kg)
     }
@@ -1414,7 +1414,7 @@ mod tests {
             fingerprint: [0x33; 20],
             aid: test_aid(),
             serial: Some(u32::try_from(serial).unwrap_or(0)),
-            full_serial: serial,
+            full_serial: Serial::new(serial).unwrap(),
         };
         (info, kg)
     }
@@ -1436,7 +1436,7 @@ mod tests {
             fingerprint: [0x44; 20],
             aid: test_aid(),
             serial: Some(u32::try_from(serial).unwrap_or(0)),
-            full_serial: serial,
+            full_serial: Serial::new(serial).unwrap(),
         };
         (info, kg)
     }
@@ -1957,7 +1957,7 @@ mod tests {
 
         pin_provider.seed_pin(
             Applet::OpenPgp,
-            1,
+            Serial::new(1).unwrap(),
             SecretBox::from(Box::<str>::from("123456")),
         );
 
@@ -1980,21 +1980,29 @@ mod tests {
             client.command("CLEAR_PASSPHRASE --mode=normal foo").await.2,
             "OK"
         );
-        assert!(pin_provider.cached_pin(Applet::OpenPgp, 1).is_none());
+        assert!(
+            pin_provider
+                .cached_pin(Applet::OpenPgp, Serial::new(1).unwrap())
+                .is_none()
+        );
         assert!(key_cache.get(&sig_kg).is_none());
         assert_eq!(card.disconnect_calls(), 1);
 
         // Re-populate and test RELOADAGENT
         pin_provider.seed_pin(
             Applet::OpenPgp,
-            1,
+            Serial::new(1).unwrap(),
             SecretBox::from(Box::<str>::from("654321")),
         );
         assert_eq!(client.command(&format!("HAVEKEY {sig_kg}")).await.2, "OK");
         assert!(key_cache.get(&sig_kg).is_some());
 
         assert_eq!(client.command("RELOADAGENT").await.2, "OK");
-        assert!(pin_provider.cached_pin(Applet::OpenPgp, 1).is_none());
+        assert!(
+            pin_provider
+                .cached_pin(Applet::OpenPgp, Serial::new(1).unwrap())
+                .is_none()
+        );
         assert!(key_cache.get(&sig_kg).is_none());
         assert_eq!(card.disconnect_calls(), 2);
 
@@ -2064,7 +2072,7 @@ mod tests {
                     import_with_public_key: false,
                 },
                 aid: test_aid(),
-                serial: 10,
+                serial: Serial::new(10).unwrap(),
             },
         )]);
 
@@ -2092,12 +2100,15 @@ mod tests {
 
         // Exactly one rescan happened, and cache now holds serial 20.
         assert_eq!(card.list_calls(), 1);
-        assert_eq!(key_cache.get(&ed_kg).unwrap().serial, 20);
+        assert_eq!(
+            key_cache.get(&ed_kg).unwrap().serial,
+            Serial::new(20).unwrap()
+        );
 
         let calls = card.sign_calls();
         assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0].expected_serial, 10);
-        assert_eq!(calls[1].expected_serial, 20);
+        assert_eq!(calls[0].expected_serial, Serial::new(10).unwrap());
+        assert_eq!(calls[1].expected_serial, Serial::new(20).unwrap());
 
         client.command("BYE").await;
         handle.await.unwrap();

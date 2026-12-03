@@ -10,7 +10,7 @@ use keyroost_transport::{PivSession, TransportError};
 use crate::{
     ConnectionMode,
     card::{
-        CardFilter, CardOperationOutcome,
+        CardFilter, CardOperationOutcome, Serial,
         discovery::{ReaderDiscovery, SystemReaderDiscovery},
         executor::{CardDriver, CardExecutor},
         worker::{
@@ -34,7 +34,7 @@ pub struct PivKeyInfo {
     pub(crate) slot: Slot,
     pub(crate) key_alg: KeyAlg,
     pub(crate) public_key: PublicKey,
-    pub(crate) serial: u128,
+    pub(crate) serial: Serial,
 }
 
 #[derive(Clone)]
@@ -46,16 +46,16 @@ struct PivConfig {
 enum PivRequest {
     ListKeys {
         refresh: bool,
-        reply: WorkerReply<(u128, Vec<PivKeyInfo>)>,
+        reply: WorkerReply<(Serial, Vec<PivKeyInfo>)>,
     },
     SignRaw {
         slot: Slot,
         key_alg: KeyAlg,
-        expected_serial: Option<u128>,
+        expected_serial: Serial,
         prepared: Vec<u8>,
         prompt_desc: Option<String>,
         prompt_env: Option<Box<PinentryEnv>>,
-        reply: WorkerReply<(u128, CardOperationOutcome<Vec<u8>>)>,
+        reply: WorkerReply<(Serial, CardOperationOutcome<Vec<u8>>)>,
     },
 }
 
@@ -87,7 +87,7 @@ fn is_piv_skippable_error(err: &crate::Error) -> bool {
 
 fn execute_piv_request(
     session: &mut dyn PivSlotSession,
-    serial: &mut u128,
+    serial: &mut Serial,
     config: &PivConfig,
     req: PivRequest,
 ) -> bool {
@@ -326,7 +326,7 @@ impl PivCard {
         &self,
         slot: Slot,
         key_alg: KeyAlg,
-        expected_serial: u128,
+        expected_serial: Serial,
         prepared: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
@@ -353,7 +353,10 @@ mod tests {
     };
     use crate::{
         ConnectionMode,
-        card::test_support::{MockPinentry, secret},
+        card::{
+            Serial,
+            test_support::{MockPinentry, secret, serial},
+        },
         pin_cache::MemoryCachedPinProvider,
         pinentry::{Applet, DirectPinProvider, SystemPinentry},
     };
@@ -422,7 +425,7 @@ mod tests {
 
     #[derive(Clone)]
     struct MockPivReaderEntry {
-        serial: u128,
+        serial: Serial,
         cert_9a: Option<Vec<u8>>,
         signature: Vec<u8>,
         pin_policy: PinPolicy,
@@ -433,8 +436,8 @@ mod tests {
     struct MockPivOpenerState {
         readers: Vec<(String, MockPivReaderEntry)>,
         open_counts: std::collections::HashMap<String, usize>,
-        sign_calls: Vec<(String, u128)>,
-        verify_calls: Vec<(String, u128)>,
+        sign_calls: Vec<(String, Serial)>,
+        verify_calls: Vec<(String, Serial)>,
     }
 
     struct MockPivOpener {
@@ -467,11 +470,11 @@ mod tests {
                 .unwrap_or(&0)
         }
 
-        fn sign_calls(&self) -> Vec<(String, u128)> {
+        fn sign_calls(&self) -> Vec<(String, Serial)> {
             self.state.lock().unwrap().sign_calls.clone()
         }
 
-        fn verify_calls(&self) -> Vec<(String, u128)> {
+        fn verify_calls(&self) -> Vec<(String, Serial)> {
             self.state.lock().unwrap().verify_calls.clone()
         }
     }
@@ -520,7 +523,7 @@ mod tests {
     }
 
     impl PivSlotSession for MockOpenPivSession {
-        fn refresh(&mut self) -> Result<u128, crate::Error> {
+        fn refresh(&mut self) -> Result<Serial, crate::Error> {
             Ok(self.entry.serial)
         }
 
@@ -554,7 +557,7 @@ mod tests {
             reader: &str,
             f: &mut dyn FnMut(
                 &mut dyn PivSlotSession,
-                u128,
+                Serial,
             ) -> Result<super::TransactionExit, crate::Error>,
         ) -> Result<super::TransactionExit, crate::Error> {
             let entry = {
@@ -582,9 +585,9 @@ mod tests {
         }
     }
 
-    fn mock_piv_entry(serial: u128, pubkey_byte: u8, sig_byte: u8) -> MockPivReaderEntry {
+    fn mock_piv_entry(s: u128, pubkey_byte: u8, sig_byte: u8) -> MockPivReaderEntry {
         MockPivReaderEntry {
-            serial,
+            serial: serial(s),
             cert_9a: Some(test_ed25519_cert(pubkey_byte)),
             signature: vec![sig_byte; 64],
             pin_policy: PinPolicy::Once,
@@ -627,8 +630,8 @@ mod tests {
 
         let keys = card.list_keys().await.unwrap();
         assert_eq!(keys.len(), 2);
-        assert_eq!(keys[0].serial, 1001);
-        assert_eq!(keys[1].serial, 2002);
+        assert_eq!(keys[0].serial, serial(1001));
+        assert_eq!(keys[1].serial, serial(2002));
         assert_eq!(opener.open_count("Other Reader 01 00"), 0);
     }
 
@@ -658,7 +661,7 @@ mod tests {
             .sign_raw(
                 Slot::Authentication,
                 KeyAlg::Ed25519,
-                2002,
+                serial(2002),
                 b"msg1",
                 None,
                 None,
@@ -668,7 +671,7 @@ mod tests {
         assert_eq!(outcome, CardOperationOutcome::Completed(vec![0xBB; 64]));
         assert_eq!(
             opener.sign_calls(),
-            vec![("Yubico YubiKey CCID 01 00".to_owned(), 2002)]
+            vec![("Yubico YubiKey CCID 01 00".to_owned(), serial(2002))]
         );
 
         // Simulate reader index drift: card 2002 moves from 01 00 to 02 00.
@@ -681,7 +684,7 @@ mod tests {
             .sign_raw(
                 Slot::Authentication,
                 KeyAlg::Ed25519,
-                2002,
+                serial(2002),
                 b"msg2",
                 None,
                 None,
@@ -691,10 +694,10 @@ mod tests {
         assert_eq!(outcome, CardOperationOutcome::Completed(vec![0xBB; 64]));
         assert_eq!(
             opener.sign_calls().last().unwrap(),
-            &("Yubico YubiKey CCID 02 00".to_owned(), 2002)
+            &("Yubico YubiKey CCID 02 00".to_owned(), serial(2002))
         );
         assert_eq!(
-            card.executor.serial_map().get(2002).as_deref(),
+            card.executor.serial_map().get(serial(2002)).as_deref(),
             Some("Yubico YubiKey CCID 02 00")
         );
     }
@@ -715,7 +718,7 @@ mod tests {
         );
         let pin_provider = Arc::new(pin_provider);
         // Seed Card B's PIN in cache so we can verify it is never tried against Card A.
-        pin_provider.seed_pin(Applet::Piv, 2002, secret("222222"));
+        pin_provider.seed_pin(Applet::Piv, serial(2002), secret("222222"));
 
         let card = PivCard::with_opener(
             super::CardFilter::default(),
@@ -734,7 +737,7 @@ mod tests {
             .sign_raw(
                 Slot::Authentication,
                 KeyAlg::Ed25519,
-                2002,
+                serial(2002),
                 b"msg",
                 None,
                 None,
@@ -742,8 +745,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(outcome, CardOperationOutcome::NotFound);
-        assert_eq!(opener.verify_calls(), Vec::<(String, u128)>::new());
-        assert_eq!(opener.sign_calls(), Vec::<(String, u128)>::new());
+        assert_eq!(opener.verify_calls(), Vec::<(String, Serial)>::new());
+        assert_eq!(opener.sign_calls(), Vec::<(String, Serial)>::new());
         assert_eq!(pin_provider.pinentry().prompts(), 0);
     }
 
@@ -779,7 +782,7 @@ mod tests {
             .sign_raw(
                 Slot::Authentication,
                 KeyAlg::Ed25519,
-                1001,
+                serial(1001),
                 b"msg-a",
                 None,
                 None,
@@ -790,7 +793,7 @@ mod tests {
             .sign_raw(
                 Slot::Authentication,
                 KeyAlg::Ed25519,
-                2002,
+                serial(2002),
                 b"msg-b",
                 None,
                 None,
@@ -804,8 +807,8 @@ mod tests {
 
         // Disconnect tears down both persistent sessions and clears the serial map.
         card.disconnect().await;
-        assert_eq!(card.executor.serial_map().get(1001), None);
-        assert_eq!(card.executor.serial_map().get(2002), None);
+        assert_eq!(card.executor.serial_map().get(serial(1001)), None);
+        assert_eq!(card.executor.serial_map().get(serial(2002)), None);
 
         // Next list_keys opens fresh persistent transactions on both readers.
         let _ = card.list_keys().await.unwrap();
@@ -824,7 +827,7 @@ mod tests {
 
         let pin_provider = Arc::new(DirectPinProvider::new(MockPinentry::new(Some("123456"))));
         let card = PivCard::with_opener(
-            super::CardFilter::new(None, Some(2002)),
+            super::CardFilter::new(None, Some(serial(2002))),
             Some(vec![Slot::Authentication]),
             Arc::clone(&pin_provider) as Arc<dyn crate::pinentry::PinProvider>,
             ConnectionMode::Ephemeral,
@@ -834,14 +837,14 @@ mod tests {
         // Only keys from pinned serial 2002 are exposed.
         let keys = card.list_keys().await.unwrap();
         assert_eq!(keys.len(), 1);
-        assert_eq!(keys[0].serial, 2002);
+        assert_eq!(keys[0].serial, serial(2002));
 
         // Explicitly targeting non-pinned serial 1001 returns NotFound without touching pinentry.
         let mismatch = card
             .sign_raw(
                 Slot::Authentication,
                 KeyAlg::Ed25519,
-                1001,
+                serial(1001),
                 b"msg",
                 None,
                 None,
@@ -850,7 +853,7 @@ mod tests {
             .unwrap();
         assert_eq!(mismatch, CardOperationOutcome::NotFound);
         assert_eq!(pin_provider.pinentry().prompts(), 0);
-        assert_eq!(opener.verify_calls(), Vec::<(String, u128)>::new());
+        assert_eq!(opener.verify_calls(), Vec::<(String, Serial)>::new());
 
         // Moving pinned card 2002 to reader 02 00 still works.
         opener.set_readers(vec![
@@ -861,7 +864,7 @@ mod tests {
             .sign_raw(
                 Slot::Authentication,
                 KeyAlg::Ed25519,
-                2002,
+                serial(2002),
                 b"msg",
                 None,
                 None,
@@ -871,7 +874,7 @@ mod tests {
         assert_eq!(signed, CardOperationOutcome::Completed(vec![0xBB; 64]));
         assert_eq!(
             opener.sign_calls(),
-            vec![("Yubico YubiKey CCID 02 00".to_owned(), 2002)]
+            vec![("Yubico YubiKey CCID 02 00".to_owned(), serial(2002))]
         );
 
         // Unplugging pinned card 2002 leaves only 1001: list_keys is empty and sign_raw(2002)
@@ -884,7 +887,7 @@ mod tests {
             .sign_raw(
                 Slot::Authentication,
                 KeyAlg::Ed25519,
-                2002,
+                serial(2002),
                 b"msg2",
                 None,
                 None,

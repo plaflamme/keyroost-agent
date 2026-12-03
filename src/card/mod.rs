@@ -48,6 +48,7 @@ mod executor;
 mod openpgp;
 mod piv;
 mod pool;
+mod serial;
 #[cfg(test)]
 mod test_support;
 mod worker;
@@ -55,6 +56,7 @@ mod worker;
 pub use discovery::CardFilter;
 pub use openpgp::{OpenPgpCard, OpenPgpCardStatus, OpenPgpKeyInfo};
 pub use piv::{PivCard, PivKeyInfo, parse_slot as parse_piv_slot};
+pub use serial::Serial;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum CardOperationOutcome<T> {

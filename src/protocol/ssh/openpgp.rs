@@ -10,7 +10,7 @@ use ssh_agent_lib::{
 };
 
 use crate::{
-    card::{CardFilter, CardOperationOutcome, OpenPgpCard, OpenPgpKeyInfo},
+    card::{CardFilter, CardOperationOutcome, OpenPgpCard, OpenPgpKeyInfo, Serial},
     pinentry::Applet,
     protocol::ssh::backend::SshApplet,
 };
@@ -19,7 +19,7 @@ use crate::{
 pub(crate) struct OpenPgpCachedIdentity {
     slot: KeyCrt,
     attrs: AlgorithmAttributes,
-    serial: u128,
+    serial: Serial,
 }
 
 const SSH_OPENPGP_SLOTS: [KeyCrt; 2] = [KeyCrt::Auth, KeyCrt::Sign];
@@ -288,6 +288,7 @@ mod tests {
         KeyCrt, OpenPgpKeyInfo, encode_signature, key_to_identity, prepare_sign_input,
         ssh_public_credentials,
     };
+    use crate::Serial;
     use keyroost_openpgp::{
         AlgorithmAttributes, Curve, EccKind, PublicKey, RsaAttributes, RsaImportFormat,
     };
@@ -430,14 +431,14 @@ mod tests {
                 fingerprint: [0; 20],
                 aid: vec![0xD2, 0x76, 0x00, 0x01, 0x24, 0x01],
                 serial: Some(0x0783_8362),
-                full_serial: 0x0783_8362,
+                full_serial: Serial::new(0x0783_8362).unwrap(),
             };
             let (identity, meta) = key_to_identity(info).unwrap().expect("expected identity");
             assert_eq!(
                 identity.comment,
                 format!("07838362:openpgp:{expected_slot}")
             );
-            assert_eq!(meta.serial, 0x0783_8362);
+            assert_eq!(meta.serial, Serial::new(0x0783_8362).unwrap());
         }
     }
 }

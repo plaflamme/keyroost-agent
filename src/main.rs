@@ -9,7 +9,7 @@ use std::time::Duration;
 use clap::{Parser, ValueEnum};
 use smith_agent::{
     AgentOptions, ConnectionMode, OpenPgpOptions, PinCacheStrategy, PivOptions, PivSlot, Protocol,
-    ProtocolListeners, ProtocolSockets,
+    ProtocolListeners, ProtocolSockets, Serial,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
@@ -299,12 +299,8 @@ struct Cli {
     reader: Option<String>,
 
     /// Pin to a specific smart-card serial number (decimal or 0x-prefixed hex; e.g. 12345678 or 0x37806840)
-    #[arg(
-        long,
-        value_name = "SERIAL",
-        value_parser = smith_agent::parse_serial
-    )]
-    serial: Option<u128>,
+    #[arg(long, value_name = "SERIAL")]
+    serial: Option<Serial>,
 
     /// Path or name of the pinentry binary to use for PIN prompts
     #[arg(short = 'p', long)]
@@ -723,6 +719,7 @@ mod tests {
         resolve_systemd_protocol,
     };
     use clap::Parser;
+    use smith_agent::Serial;
     use smith_agent::{ConnectionMode, PinCacheStrategy, PivSlot, Protocol};
     use std::collections::BTreeSet;
     use std::path::PathBuf;
@@ -774,17 +771,17 @@ mod tests {
         assert_eq!(default_cli.serial, None);
 
         let dec = Cli::try_parse_from(["smithd", "--serial", "12345678"]).unwrap();
-        assert_eq!(dec.serial, Some(12_345_678));
+        assert_eq!(dec.serial, Serial::new(12_345_678));
 
         let hex = Cli::try_parse_from(["smithd", "--serial=0x37806840"]).unwrap();
-        assert_eq!(hex.serial, Some(0x3780_6840));
+        assert_eq!(hex.serial, Serial::new(0x3780_6840));
 
         let hex_upper =
             Cli::try_parse_from(["smithd", "--serial", "0X0102030405060708090A0B0C0D0E0F10"])
                 .unwrap();
         assert_eq!(
             hex_upper.serial,
-            Some(0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10)
+            Serial::new(0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10)
         );
 
         for invalid in ["", "0", "0x0", "0x", "not-a-serial", "-42"] {

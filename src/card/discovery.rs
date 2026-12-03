@@ -3,10 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use keyroost_transport::{Session, TransportError};
 
-/// Error returned when an operation targets a specific card serial that conflicts
-/// with a configured [`CardFilter::serial`] pin.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct SerialMismatch;
+use crate::card::Serial;
 
 /// Filter criteria used to select matching PC/SC readers and smart cards.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -14,11 +11,11 @@ pub struct CardFilter {
     /// Optional case-insensitive PC/SC reader name substring filter.
     pub(crate) reader_filter: Option<String>,
     /// Optional smart-card serial number to pin operations to.
-    pub(crate) serial: Option<u128>,
+    pub(crate) serial: Option<Serial>,
 }
 
 impl CardFilter {
-    pub(crate) fn new(reader_filter: Option<String>, serial: Option<u128>) -> Self {
+    pub(crate) fn new(reader_filter: Option<String>, serial: Option<Serial>) -> Self {
         Self {
             reader_filter,
             serial,
@@ -29,22 +26,8 @@ impl CardFilter {
         matches_reader_filter(reader_name, self.reader_filter.as_deref())
     }
 
-    pub(super) fn matches_serial(&self, serial: u128) -> bool {
+    pub(super) fn matches_serial(&self, serial: Serial) -> bool {
         self.serial.is_none_or(|pinned| serial == pinned)
-    }
-
-    /// Combine this filter's optional pinned serial with a per-operation `expected` serial.
-    ///
-    /// Returns `Err(SerialMismatch)` if both are set to different values.
-    pub(super) fn resolve_expected_serial(
-        &self,
-        expected: Option<u128>,
-    ) -> Result<Option<u128>, SerialMismatch> {
-        match (self.serial, expected) {
-            (Some(pinned), Some(exp)) if pinned != exp => Err(SerialMismatch),
-            (Some(pinned), _) | (None, Some(pinned)) => Ok(Some(pinned)),
-            (None, None) => Ok(None),
-        }
     }
 }
 
@@ -97,7 +80,7 @@ impl ReaderDiscovery for SystemReaderDiscovery {
 /// reports `OpenPGP` AID serials as raw BCD hex while PIV reports decimal serials.
 #[derive(Clone, Default)]
 pub(super) struct SerialReaderMap {
-    inner: Arc<Mutex<HashMap<u128, String>>>,
+    inner: Arc<Mutex<HashMap<Serial, String>>>,
 }
 
 impl SerialReaderMap {
@@ -105,7 +88,7 @@ impl SerialReaderMap {
         Self::default()
     }
 
-    pub(super) fn get(&self, serial: u128) -> Option<String> {
+    pub(super) fn get(&self, serial: Serial) -> Option<String> {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -113,7 +96,7 @@ impl SerialReaderMap {
             .cloned()
     }
 
-    pub(super) fn record(&self, serial: u128, reader: &str) {
+    pub(super) fn record(&self, serial: Serial, reader: &str) {
         let mut map = self
             .inner
             .lock()
@@ -124,7 +107,7 @@ impl SerialReaderMap {
         map.insert(serial, reader.to_owned());
     }
 
-    pub(super) fn invalidate_serial(&self, serial: u128) {
+    pub(super) fn invalidate_serial(&self, serial: Serial) {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -148,26 +131,21 @@ impl SerialReaderMap {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        CardFilter, ReaderDiscovery, SerialMismatch, SerialReaderMap, matches_reader_filter,
-    };
+    use super::{CardFilter, ReaderDiscovery, SerialReaderMap, matches_reader_filter};
+    use crate::card::Serial;
+
+    fn serial(value: u128) -> Serial {
+        Serial::new(value).unwrap()
+    }
 
     #[test]
-    fn card_filter_resolves_expected_serial_and_detects_mismatch() {
+    fn card_filter_matches_reader_and_serial() {
         let unpinned = CardFilter::default();
-        assert_eq!(unpinned.resolve_expected_serial(None), Ok(None));
-        assert_eq!(unpinned.resolve_expected_serial(Some(42)), Ok(Some(42)));
-        assert!(unpinned.matches_serial(42));
+        assert!(unpinned.matches_serial(serial(42)));
 
-        let pinned = CardFilter::new(Some("yubikey".to_owned()), Some(42));
-        assert_eq!(pinned.resolve_expected_serial(None), Ok(Some(42)));
-        assert_eq!(pinned.resolve_expected_serial(Some(42)), Ok(Some(42)));
-        assert_eq!(
-            pinned.resolve_expected_serial(Some(99)),
-            Err(SerialMismatch)
-        );
-        assert!(pinned.matches_serial(42));
-        assert!(!pinned.matches_serial(99));
+        let pinned = CardFilter::new(Some("yubikey".to_owned()), Some(serial(42)));
+        assert!(pinned.matches_serial(serial(42)));
+        assert!(!pinned.matches_serial(serial(99)));
         assert!(pinned.matches_reader("Yubico YubiKey CCID 00 00"));
         assert!(!pinned.matches_reader("Other Reader 00 00"));
     }
@@ -226,29 +204,29 @@ mod tests {
     #[test]
     fn serial_reader_map_tracks_drift_swaps_and_invalidation() {
         let map = SerialReaderMap::new();
-        map.record(100, "Reader 00 00");
-        map.record(200, "Reader 01 00");
-        assert_eq!(map.get(100).as_deref(), Some("Reader 00 00"));
-        assert_eq!(map.get(200).as_deref(), Some("Reader 01 00"));
+        map.record(serial(100), "Reader 00 00");
+        map.record(serial(200), "Reader 01 00");
+        assert_eq!(map.get(serial(100)).as_deref(), Some("Reader 00 00"));
+        assert_eq!(map.get(serial(200)).as_deref(), Some("Reader 01 00"));
 
         // Card 100 moves from Reader 00 00 to Reader 02 00.
-        map.record(100, "Reader 02 00");
-        assert_eq!(map.get(100).as_deref(), Some("Reader 02 00"));
+        map.record(serial(100), "Reader 02 00");
+        assert_eq!(map.get(serial(100)).as_deref(), Some("Reader 02 00"));
 
         // Card 300 is swapped into Reader 01 00 (replacing Card 200).
-        map.record(300, "Reader 01 00");
-        assert_eq!(map.get(300).as_deref(), Some("Reader 01 00"));
-        assert_eq!(map.get(200), None);
+        map.record(serial(300), "Reader 01 00");
+        assert_eq!(map.get(serial(300)).as_deref(), Some("Reader 01 00"));
+        assert_eq!(map.get(serial(200)), None);
 
         // Invalidate by serial and by reader.
-        map.invalidate_serial(100);
-        assert_eq!(map.get(100), None);
+        map.invalidate_serial(serial(100));
+        assert_eq!(map.get(serial(100)), None);
 
         map.invalidate_reader("Reader 01 00");
-        assert_eq!(map.get(300), None);
+        assert_eq!(map.get(serial(300)), None);
 
-        map.record(400, "Reader 03 00");
+        map.record(serial(400), "Reader 03 00");
         map.clear();
-        assert_eq!(map.get(400), None);
+        assert_eq!(map.get(serial(400)), None);
     }
 }
