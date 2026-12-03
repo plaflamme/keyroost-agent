@@ -196,10 +196,14 @@ where
     let mut state = ConnectionState::default();
 
     write_line(&mut writer, "OK Pleased to meet you").await?;
+    trace!("GPG Assuan connection opened");
 
     loop {
         let raw_line = match read_assuan_line(&mut reader).await? {
-            LineRead::Eof => break,
+            LineRead::Eof => {
+                trace!("GPG Assuan client reached EOF");
+                break;
+            }
             LineRead::TooLong => {
                 ctx.idle_tracker.record_activity();
                 send_err(&mut writer, GPG_ERR_INV_DATA, "Line too long").await?;
@@ -254,10 +258,12 @@ where
             write_line(writer, "OK").await?;
         }
         "RESET" => {
+            trace!("resetting GPG Assuan connection state");
             state.reset();
             write_line(writer, "OK").await?;
         }
         "BYE" => {
+            trace!("closing GPG Assuan connection on BYE");
             write_line(writer, "OK closing connection").await?;
             return Ok(false);
         }
@@ -302,6 +308,7 @@ where
             handle_learn(args, ctx, writer).await?;
         }
         _ => {
+            trace!(command = %cmd, "unknown GPG Assuan command");
             send_err(writer, GPG_ERR_UNKNOWN_COMMAND, "Unknown command").await?;
         }
     }
@@ -327,18 +334,22 @@ async fn handle_option<W: AsyncWrite + Unpin>(
         (args, "")
     };
 
+    let opt_name = name.to_ascii_lowercase();
     let opt_val = (!value.is_empty()).then(|| value.to_owned());
-    match name.to_ascii_lowercase().as_str() {
-        "ttyname" => state.pinentry_env.ttyname = opt_val,
-        "ttytype" => state.pinentry_env.ttytype = opt_val,
-        "display" => state.pinentry_env.display = opt_val,
-        "xauthority" => state.pinentry_env.xauthority = opt_val,
-        "lc-ctype" => state.pinentry_env.lc_ctype = opt_val,
-        "lc-messages" => state.pinentry_env.lc_messages = opt_val,
+    let field = match opt_name.as_str() {
+        "ttyname" => &mut state.pinentry_env.ttyname,
+        "ttytype" => &mut state.pinentry_env.ttytype,
+        "display" => &mut state.pinentry_env.display,
+        "xauthority" => &mut state.pinentry_env.xauthority,
+        "lc-ctype" => &mut state.pinentry_env.lc_ctype,
+        "lc-messages" => &mut state.pinentry_env.lc_messages,
         _ => {
             trace!(option = %name, "ignoring unrecognized Assuan OPTION");
+            return write_line(writer, "OK").await;
         }
-    }
+    };
+    trace!(option = %opt_name, value = ?opt_val, "set Assuan OPTION");
+    *field = opt_val;
 
     write_line(writer, "OK").await
 }
@@ -365,9 +376,14 @@ async fn handle_learn<W: AsyncWrite + Unpin, C: GpgCardBackend>(
     }
 
     if force {
+        trace!("LEARN --force clearing GPG key cache");
         ctx.key_cache.clear();
     }
 
+    trace!(
+        send_info,
+        force, only_keypairinfo, "handling GPG Assuan LEARN"
+    );
     scd::emit_learn(ctx, writer, send_info, only_keypairinfo).await
 }
 
@@ -382,6 +398,7 @@ async fn handle_getinfo<W: AsyncWrite + Unpin, C>(
         return Ok(());
     };
 
+    trace!(subcmd = %subcmd, "handling GETINFO");
     match subcmd.to_ascii_lowercase().as_str() {
         "version" => {
             send_data_bytes(writer, ctx.version.as_bytes()).await?;
@@ -438,6 +455,10 @@ async fn handle_setkeydesc<W: AsyncWrite + Unpin>(
     }
 
     state.key_desc = Some(String::from_utf8_lossy(&bytes).into_owned());
+    trace!(
+        len = state.key_desc.as_ref().map_or(0, String::len),
+        "set GPG key description"
+    );
     write_line(writer, "OK").await
 }
 
@@ -470,6 +491,7 @@ async fn handle_havekey<W: AsyncWrite + Unpin, C: GpgCardBackend>(
     }
 
     if list_mode {
+        trace!(limit = ?list_limit, "handling HAVEKEY --list");
         let keys = match scan_keys(ctx).await {
             Ok(keys) => keys,
             Err(err) => {
@@ -478,6 +500,11 @@ async fn handle_havekey<W: AsyncWrite + Unpin, C: GpgCardBackend>(
             }
         };
         let count = list_limit.map_or(keys.len(), |n| n.min(keys.len()));
+        trace!(
+            total = keys.len(),
+            returned = count,
+            "HAVEKEY --list resolved keys"
+        );
         let mut raw = Vec::with_capacity(count * 20);
         for (kg, _) in keys.iter().take(count) {
             raw.extend_from_slice(kg.as_bytes());
@@ -492,7 +519,9 @@ async fn handle_havekey<W: AsyncWrite + Unpin, C: GpgCardBackend>(
         return send_err(writer, GPG_ERR_INV_DATA, "Missing keygrip").await;
     }
 
+    trace!(count = requested.len(), "handling HAVEKEY lookup");
     if requested.iter().any(|kg| ctx.key_cache.get(kg).is_some()) {
+        trace!("HAVEKEY satisfied from key cache");
         return write_line(writer, "OK").await;
     }
 
@@ -508,8 +537,10 @@ async fn handle_havekey<W: AsyncWrite + Unpin, C: GpgCardBackend>(
         .iter()
         .any(|req| keys.iter().any(|(kg, _)| kg == req))
     {
+        trace!("HAVEKEY found key after card scan");
         write_line(writer, "OK").await
     } else {
+        trace!("HAVEKEY did not find requested keygrip");
         send_err(writer, GPG_ERR_NO_SECKEY, "No secret key").await
     }
 }
@@ -539,6 +570,7 @@ async fn handle_keyinfo<W: AsyncWrite + Unpin, C: GpgCardBackend>(
     }
 
     if list_mode {
+        trace!(use_data, "handling KEYINFO --list");
         let keys = match scan_keys(ctx).await {
             Ok(keys) => keys,
             Err(err) => {
@@ -556,7 +588,9 @@ async fn handle_keyinfo<W: AsyncWrite + Unpin, C: GpgCardBackend>(
         return send_err(writer, GPG_ERR_INV_DATA, "Missing keygrip or --list").await;
     };
 
+    trace!(keygrip = %kg, use_data, "handling KEYINFO lookup");
     if let Some(cached) = ctx.key_cache.get(&kg) {
+        trace!(keygrip = %kg, slot = ?cached.slot, "KEYINFO satisfied from cache");
         emit_keyinfo_line(writer, kg, &cached, use_data).await?;
         return write_line(writer, "OK").await;
     }
@@ -570,9 +604,11 @@ async fn handle_keyinfo<W: AsyncWrite + Unpin, C: GpgCardBackend>(
     };
 
     if let Some((_, cached)) = keys.into_iter().find(|(k, _)| *k == kg) {
+        trace!(keygrip = %kg, slot = ?cached.slot, "KEYINFO found key after scan");
         emit_keyinfo_line(writer, kg, &cached, use_data).await?;
         write_line(writer, "OK").await
     } else {
+        trace!(keygrip = %kg, "KEYINFO keygrip not found");
         send_err(writer, GPG_ERR_NO_SECKEY, "No secret key").await
     }
 }
@@ -616,6 +652,7 @@ async fn handle_setkey<W: AsyncWrite + Unpin>(
         return send_err(writer, GPG_ERR_INV_DATA, "Invalid keygrip").await;
     };
     state.selected_key = Some(kg);
+    trace!(keygrip = %kg, "selected GPG key");
     write_line(writer, "OK").await
 }
 
@@ -653,6 +690,11 @@ async fn handle_sethash<W: AsyncWrite + Unpin>(
     }
 
     state.hash = Some((algo, digest));
+    trace!(
+        algo = ?algo,
+        digest_len = state.hash.as_ref().map_or(0, |(_, d)| d.len()),
+        "set GPG hash digest"
+    );
     write_line(writer, "OK").await
 }
 
@@ -669,6 +711,7 @@ where
     C: GpgCardBackend,
 {
     let Some(keygrip) = state.selected_key else {
+        trace!("PKSIGN called with no key selected");
         send_err(writer, GPG_ERR_NO_SECKEY, "No key selected").await?;
         return Ok(true);
     };
@@ -684,7 +727,10 @@ where
         }
     }
 
+    trace!(keygrip = %keygrip, arg_hash = ?arg_hash, "starting PKSIGN");
+
     let (hash_algo, digest) = if let Some((algo, digest)) = state.hash.take() {
+        trace!(algo = ?algo, digest_len = digest.len(), "using SETHASH digest for PKSIGN");
         (Some(algo), digest)
     } else {
         match inquire_data(reader, writer, "DATA").await? {
@@ -697,13 +743,21 @@ where
                 send_err(writer, code, msg).await?;
                 return Ok(true);
             }
-            InquireOutcome::Data(data) => (arg_hash, data),
+            InquireOutcome::Data(data) => {
+                trace!(
+                    arg_hash = ?arg_hash,
+                    data_len = data.len(),
+                    "received INQUIRE DATA for PKSIGN"
+                );
+                (arg_hash, data)
+            }
         }
     };
 
     let (cached, from_cache) = match lookup_or_scan_key(ctx, keygrip).await {
         Ok(Some(found)) => found,
         Ok(None) => {
+            trace!(keygrip = %keygrip, "PKSIGN keygrip not found on card");
             send_err(writer, GPG_ERR_NO_SECKEY, "No secret key").await?;
             return Ok(true);
         }
@@ -713,6 +767,14 @@ where
             return Ok(true);
         }
     };
+
+    trace!(
+        keygrip = %keygrip,
+        slot = ?cached.slot,
+        from_cache,
+        attrs = ?cached.attrs,
+        "resolved key for PKSIGN"
+    );
 
     let prompt_desc = state.key_desc.as_deref();
     let prompt_env = state.pinentry_env_opt();
@@ -737,25 +799,43 @@ where
         }
     };
 
+    respond_pksign_outcome(writer, attrs, outcome).await?;
+
+    Ok(true)
+}
+
+async fn respond_pksign_outcome<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    attrs: AlgorithmAttributes,
+    outcome: CardOperationOutcome<Vec<u8>>,
+) -> Result<(), std::io::Error> {
     match outcome {
-        CardOperationOutcome::Completed(raw_sig) => match encode_gpg_signature(attrs, &raw_sig) {
-            Ok(sexp_bytes) => {
-                send_data_bytes(writer, &sexp_bytes).await?;
-                write_line(writer, "OK").await?;
+        CardOperationOutcome::Completed(raw_sig) => {
+            trace!(
+                raw_sig_len = raw_sig.len(),
+                "PKSIGN card operation completed"
+            );
+            match encode_gpg_signature(attrs, &raw_sig) {
+                Ok(sexp_bytes) => {
+                    trace!(sexp_len = sexp_bytes.len(), "sending PKSIGN signature");
+                    send_data_bytes(writer, &sexp_bytes).await?;
+                    write_line(writer, "OK").await?;
+                }
+                Err(msg) => {
+                    send_err(writer, GPG_ERR_INV_DATA, msg).await?;
+                }
             }
-            Err(msg) => {
-                send_err(writer, GPG_ERR_INV_DATA, msg).await?;
-            }
-        },
+        }
         CardOperationOutcome::UserCancelled => {
+            trace!("PKSIGN cancelled by user");
             send_err(writer, GPG_ERR_CANCELED, "Operation cancelled").await?;
         }
         CardOperationOutcome::NotFound => {
+            trace!("PKSIGN key/card not found");
             send_err(writer, GPG_ERR_NO_SECKEY, "No secret key").await?;
         }
     }
-
-    Ok(true)
+    Ok(())
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -893,9 +973,12 @@ where
     C: GpgCardBackend,
 {
     let Some(keygrip) = state.selected_key else {
+        trace!("PKDECRYPT called with no key selected");
         send_err(writer, GPG_ERR_NO_SECKEY, "No key selected").await?;
         return Ok(true);
     };
+
+    trace!(keygrip = %keygrip, "starting PKDECRYPT");
 
     let raw_ciphertext = match inquire_data(reader, writer, "CIPHERTEXT").await? {
         InquireOutcome::Eof => return Ok(false),
@@ -907,12 +990,19 @@ where
             send_err(writer, code, msg).await?;
             return Ok(true);
         }
-        InquireOutcome::Data(data) => data,
+        InquireOutcome::Data(data) => {
+            trace!(
+                ciphertext_len = data.len(),
+                "received CIPHERTEXT s-expression for PKDECRYPT"
+            );
+            data
+        }
     };
 
     let sexp = match Sexp::parse(&raw_ciphertext) {
         Ok(sexp) => sexp,
         Err(err) => {
+            trace!("failed to parse PKDECRYPT CIPHERTEXT sexp: {err}");
             send_err(writer, GPG_ERR_INV_DATA, &err.to_string()).await?;
             return Ok(true);
         }
@@ -921,14 +1011,21 @@ where
     let enc_val = match parse_enc_val(&sexp) {
         Ok(val) => val,
         Err(err) => {
+            trace!("failed to parse PKDECRYPT enc-val: {err}");
             send_err(writer, GPG_ERR_INV_DATA, &err.to_string()).await?;
             return Ok(true);
         }
     };
 
+    match &enc_val {
+        EncVal::Rsa { a } => trace!(a_len = a.len(), "parsed PKDECRYPT RSA enc-val"),
+        EncVal::Ecdh { e } => trace!(e_len = e.len(), "parsed PKDECRYPT ECDH enc-val"),
+    }
+
     let (cached, from_cache) = match lookup_or_scan_key(ctx, keygrip).await {
         Ok(Some(found)) => found,
         Ok(None) => {
+            trace!(keygrip = %keygrip, "PKDECRYPT keygrip not found on card");
             send_err(writer, GPG_ERR_NO_SECKEY, "No secret key").await?;
             return Ok(true);
         }
@@ -938,6 +1035,14 @@ where
             return Ok(true);
         }
     };
+
+    trace!(
+        keygrip = %keygrip,
+        slot = ?cached.slot,
+        from_cache,
+        attrs = ?cached.attrs,
+        "resolved key for PKDECRYPT"
+    );
 
     let prompt_desc = state.key_desc.as_deref();
     let prompt_env = state.pinentry_env_opt();
@@ -961,8 +1066,20 @@ where
         }
     };
 
+    respond_pkdecrypt_outcome(writer, &enc_val, attrs, outcome).await?;
+
+    Ok(true)
+}
+
+async fn respond_pkdecrypt_outcome<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    enc_val: &EncVal,
+    attrs: AlgorithmAttributes,
+    outcome: CardOperationOutcome<Vec<u8>>,
+) -> Result<(), std::io::Error> {
     match outcome {
         CardOperationOutcome::Completed(mut plaintext) => {
+            trace!("PKDECRYPT card operation completed");
             if matches!(enc_val, EncVal::Ecdh { .. })
                 && matches!(
                     attrs,
@@ -980,18 +1097,20 @@ where
             }
             write_line(writer, "S PADDING 0").await?;
             let encoded = encode_decrypt_value(&plaintext);
+            trace!("sending PKDECRYPT result");
             send_data_bytes(writer, &encoded).await?;
             write_line(writer, "OK").await?;
         }
         CardOperationOutcome::UserCancelled => {
+            trace!("PKDECRYPT cancelled by user");
             send_err(writer, GPG_ERR_CANCELED, "Operation cancelled").await?;
         }
         CardOperationOutcome::NotFound => {
+            trace!("PKDECRYPT key/card not found");
             send_err(writer, GPG_ERR_NO_SECKEY, "No secret key").await?;
         }
     }
-
-    Ok(true)
+    Ok(())
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -1069,10 +1188,16 @@ async fn run_decrypt_op<C: GpgCardBackend>(
     prompt_env: Option<&PinentryEnv>,
 ) -> Result<CardOperationOutcome<Vec<u8>>, DecryptOpError> {
     match (enc_val, attrs) {
-        (EncVal::Rsa { a }, AlgorithmAttributes::Rsa(_)) => card
-            .decrypt_rsa(expected_serial, a, prompt_desc, prompt_env)
-            .await
-            .map_err(DecryptOpError::Card),
+        (EncVal::Rsa { a }, AlgorithmAttributes::Rsa(_)) => {
+            trace!(
+                expected_serial = %expected_serial,
+                ciphertext_len = a.len(),
+                "calling card decrypt_rsa"
+            );
+            card.decrypt_rsa(expected_serial, a, prompt_desc, prompt_env)
+                .await
+                .map_err(DecryptOpError::Card)
+        }
         (
             EncVal::Ecdh { e },
             AlgorithmAttributes::Ecc {
@@ -1088,13 +1213,27 @@ async fn run_decrypt_op<C: GpgCardBackend>(
             } else {
                 e.as_slice()
             };
+            trace!(
+                expected_serial = %expected_serial,
+                ?curve,
+                raw_len = e.len(),
+                point_len = point.len(),
+                "calling card decrypt_ecdh"
+            );
             card.decrypt_ecdh(expected_serial, point, prompt_desc, prompt_env)
                 .await
                 .map_err(DecryptOpError::Card)
         }
-        _ => Err(DecryptOpError::InvalidData(
-            "Ciphertext algorithm does not match selected key",
-        )),
+        _ => {
+            trace!(
+                enc_val_is_rsa = matches!(enc_val, EncVal::Rsa { .. }),
+                ?attrs,
+                "ciphertext algorithm does not match selected key"
+            );
+            Err(DecryptOpError::InvalidData(
+                "Ciphertext algorithm does not match selected key",
+            ))
+        }
     }
 }
 
@@ -1103,9 +1242,11 @@ async fn lookup_or_scan_key<C: GpgCardBackend>(
     keygrip: Keygrip,
 ) -> Result<Option<(GpgCachedKey, bool)>, crate::Error> {
     if let Some(cached) = ctx.key_cache.get(&keygrip) {
+        trace!(keygrip = %keygrip, slot = ?cached.slot, "GPG key cache hit");
         return Ok(Some((cached, true)));
     }
 
+    trace!(keygrip = %keygrip, "GPG key cache miss; scanning card");
     let keys = scan_keys(ctx).await?;
     Ok(keys
         .into_iter()
@@ -1116,11 +1257,13 @@ async fn lookup_or_scan_key<C: GpgCardBackend>(
 async fn scan_keys<C: GpgCardBackend>(
     ctx: &ServerContext<C>,
 ) -> Result<Vec<(Keygrip, GpgCachedKey)>, crate::Error> {
+    trace!(slots = ?GPG_OPENPGP_SLOTS, "scanning OpenPGP card keys");
     let raw_keys = ctx.card.list_keys(&GPG_OPENPGP_SLOTS).await?;
     let mut entries = Vec::with_capacity(raw_keys.len());
     for info in raw_keys {
         match compute_keygrip(info.attrs, &info.public_key) {
             Ok(kg) => {
+                trace!(keygrip = %kg, slot = ?info.slot, attrs = ?info.attrs, "discovered OpenPGP key");
                 entries.push((
                     kg,
                     GpgCachedKey {
@@ -1137,6 +1280,7 @@ async fn scan_keys<C: GpgCardBackend>(
         }
     }
 
+    trace!(count = entries.len(), "completed OpenPGP key scan");
     ctx.key_cache.replace(entries.clone());
     Ok(entries)
 }
@@ -1146,12 +1290,16 @@ async fn inquire_data<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     writer: &mut W,
     keyword: &str,
 ) -> Result<InquireOutcome, std::io::Error> {
+    trace!(keyword = %keyword, "sending Assuan INQUIRE");
     write_line(writer, &format!("INQUIRE {keyword}")).await?;
 
     let mut collected = Vec::new();
     loop {
         let raw_line = match read_assuan_line(reader).await? {
-            LineRead::Eof => return Ok(InquireOutcome::Eof),
+            LineRead::Eof => {
+                trace!(keyword = %keyword, "Assuan INQUIRE reached EOF");
+                return Ok(InquireOutcome::Eof);
+            }
             LineRead::TooLong => {
                 return Ok(InquireOutcome::Error(GPG_ERR_INV_DATA, "Line too long"));
             }
@@ -1163,10 +1311,16 @@ async fn inquire_data<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         }
 
         if raw_line.eq_ignore_ascii_case(b"END") {
+            trace!(
+                keyword = %keyword,
+                total_bytes = collected.len(),
+                "Assuan INQUIRE completed"
+            );
             return Ok(InquireOutcome::Data(collected));
         }
 
         if raw_line.eq_ignore_ascii_case(b"CAN") {
+            trace!(keyword = %keyword, "Assuan INQUIRE cancelled by client");
             return Ok(InquireOutcome::Canceled);
         }
 
@@ -1264,6 +1418,7 @@ pub(super) async fn send_err<W: AsyncWrite + Unpin>(
     description: &str,
 ) -> Result<(), std::io::Error> {
     let full_code = gpg_err_make(GPG_ERR_SOURCE_GPGAGENT, code);
+    trace!(code, full_code, description = %description, "sending GPG Assuan ERR");
     let prefix = format!("ERR {full_code} ");
     let max_desc = MAX_LINE_LEN.saturating_sub(prefix.len() + 1);
     let mut clean = String::with_capacity(description.len().min(max_desc));

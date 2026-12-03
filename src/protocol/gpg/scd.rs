@@ -5,7 +5,7 @@ use keyroost_openpgp::{
     parse_algorithm_attributes,
 };
 use tokio::io::AsyncWrite;
-use tracing::warn;
+use tracing::{trace, warn};
 
 use crate::{
     assuan::{GPG_ERR_INV_DATA, GPG_ERR_NO_DATA, GPG_ERR_NOT_IMPLEMENTED, GPG_ERR_UNKNOWN_COMMAND},
@@ -41,6 +41,7 @@ where
 
     let (subcmd_raw, subargs) = split_command(trimmed);
     let subcmd = subcmd_raw.to_ascii_uppercase();
+    trace!(subcmd = %subcmd, "handling GPG SCD subcommand");
 
     match subcmd.as_str() {
         "NOP" | "RESTART" | "BYE" | "OPTION" => write_line(writer, "OK").await,
@@ -51,6 +52,7 @@ where
         "GETATTR" => handle_getattr(subargs, ctx, writer).await,
         "SETATTR" | "GENKEY" | "WRITEKEY" | "WRITECERT" | "PASSWD" | "CHECKPIN" | "RESET"
         | "SETDATA" | "PKSIGN" | "PKDECRYPT" | "PKAUTH" | "RANDOM" | "APDU" | "KILLSCD" => {
+            trace!(subcmd = %subcmd, "rejecting unsupported write/sign SCD subcommand");
             send_err(
                 writer,
                 GPG_ERR_NOT_IMPLEMENTED,
@@ -58,7 +60,10 @@ where
             )
             .await
         }
-        _ => send_err(writer, GPG_ERR_UNKNOWN_COMMAND, "Unknown SCD command").await,
+        _ => {
+            trace!(subcmd = %subcmd, "unknown SCD subcommand");
+            send_err(writer, GPG_ERR_UNKNOWN_COMMAND, "Unknown SCD command").await
+        }
     }
 }
 
@@ -116,6 +121,7 @@ where
     };
 
     let aid_hex = encode_hex_upper(&status.aid);
+    trace!(aid = %aid_hex, reader = %status.reader, "sending SCD SERIALNO");
     write_line(writer, &format!("S SERIALNO {aid_hex} 0")).await?;
     write_line(writer, "OK").await
 }
@@ -133,6 +139,7 @@ where
         return send_err(writer, GPG_ERR_INV_DATA, "Missing SCD GETINFO subcommand").await;
     };
 
+    trace!(subcmd = %what, "handling SCD GETINFO");
     match what.to_ascii_lowercase().as_str() {
         "version" => {
             send_data_bytes(writer, ctx.version.as_bytes()).await?;
@@ -207,6 +214,11 @@ where
         }
     };
 
+    trace!(
+        key_count = keys.len(),
+        send_info, only_keypairinfo, "emitting LEARN status"
+    );
+
     if send_info {
         let aid_hex = encode_hex_upper(&status.aid);
         write_line(writer, &format!("S SERIALNO {aid_hex}")).await?;
@@ -266,6 +278,7 @@ where
         return send_err(writer, GPG_ERR_INV_DATA, "Invalid OpenPGP keyref").await;
     };
 
+    trace!(keyref = %keyref, ?slot, "handling SCD READKEY");
     let keys = match ctx.card.list_keys(&[slot]).await {
         Ok(keys) => keys,
         Err(err) => {
@@ -301,6 +314,7 @@ where
     };
 
     let attr_upper = attr.to_ascii_uppercase();
+    trace!(attr = %attr_upper, "handling SCD GETATTR");
 
     // Unavailable read-only OpenPGP card attributes that gpg --card-status may probe.
     if matches!(
