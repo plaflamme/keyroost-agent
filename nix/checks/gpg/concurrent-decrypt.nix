@@ -64,7 +64,7 @@ in
         )
 
     # Provide one PIN response per concurrent ephemeral decryption
-    run_user(f"printf '{'123456\\n' * count}' > /tmp/pinentry-responses")
+    pinentry.set_responses(*(["123456"] * count))
 
     # Launch all decryptions in parallel against the socket-activated smithd
     run_user("""

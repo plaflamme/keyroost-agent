@@ -43,18 +43,18 @@ in
     host.succeed("printf 'hello piv signing\n' > /tmp/payload")
 
     # First test cancelled pinentry: signing must fail without crashing the agent
-    host.succeed("printf 'ERR 83886179 Operation cancelled\n' > /tmp/pinentry-responses")
+    pinentry.cancel()
     host.fail(f"SSH_AUTH_SOCK={socket} ssh-keygen -Y sign -f ${pubKeyFile} -n file /tmp/payload")
 
     # Now provide the valid PIV PIN via mockPinentry and sign
-    host.succeed("printf '123456\n' > /tmp/pinentry-responses")
+    pinentry.set_responses("123456")
     host.succeed(f"SSH_AUTH_SOCK={socket} ssh-keygen -Y sign -f ${pubKeyFile} -n file /tmp/payload")
 
     # Verify the signature against the static allowed_signers file
     host.succeed("ssh-keygen -Y verify -f ${allowedSignersFile} -I test@example -n file -s /tmp/payload.sig < /tmp/payload")
 
     # Verify mockPinentry was invoked with the expected card description and GETPIN
-    pinentry_log = host.succeed("cat /tmp/pinentry-commands.log")
+    pinentry_log = pinentry.read_log()
     assert "SETDESC Please unlock PIV card 87654321" in pinentry_log, f"Missing SETDESC in pinentry log:\n{pinentry_log}"
     assert pinentry_log.count("GETPIN") == 2, f"Expected 2 GETPIN calls, got:\n{pinentry_log}"
   '';

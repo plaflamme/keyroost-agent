@@ -220,8 +220,10 @@ let
         def get_agent_pid() -> str:
             return host.succeed("pgrep -x smithd").strip()
 
+        ${mockPinentry.pythonHelper}
+
         def _dump_diagnostics() -> None:
-            for p in (Path("/tmp/smithd.log"), Path("/tmp/pinentry-commands.log")):
+            for p in (Path("/tmp/smithd.log"), Path("${mockPinentry.logPath}")):
                 if p.exists():
                     print(f"--- {p} ---", file=sys.stderr, flush=True)
                     print(p.read_text(errors="replace"), file=sys.stderr, flush=True)
@@ -254,7 +256,7 @@ let
               mockPinentry
             ];
             text = ''
-              rm -f /tmp/agent.sock /tmp/smithd.log /tmp/pinentry-responses /tmp/pinentry-commands.log
+              rm -f /tmp/agent.sock /tmp/smithd.log ${mockPinentry.responsesPath} ${mockPinentry.logPath}
               ${lib.optionalString usesAgent ''
                 mkdir -p "$HOME/smithd" "$HOME/.gnupg"
                 chmod 700 "$HOME/.gnupg"

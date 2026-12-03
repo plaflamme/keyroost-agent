@@ -142,7 +142,7 @@ in
         swap_env[k] = v
 
     def getpin_count():
-        log = host.succeed("cat /tmp/pinentry-commands.log")
+        log = pinentry.read_log()
         return log.count("GETPIN"), log
 
     def ssh_auth_fails(pub_file):
@@ -183,9 +183,9 @@ in
         f"Expected Card A OpenPGP identity, got:\n{identities_a}"
     )
 
-    run_user("printf '111111\n' > /tmp/pinentry-responses")
+    pinentry.set_responses("111111")
     assert ssh_auth("${cardAPivPubFile}") == "ok"
-    run_user("printf '111111\n' > /tmp/pinentry-responses")
+    pinentry.set_responses("111111")
     assert ssh_auth("${cardAPgpPubFile}") == "ok"
 
     agent_pid = get_agent_pid()
@@ -232,9 +232,9 @@ in
         f"Expected Card B OpenPGP identity, got:\n{identities_b}"
     )
 
-    run_user("printf '222222\n' > /tmp/pinentry-responses")
+    pinentry.set_responses("222222")
     assert ssh_auth("${cardBPivPubFile}") == "ok"
-    run_user("printf '222222\n' > /tmp/pinentry-responses")
+    pinentry.set_responses("222222")
     assert ssh_auth("${cardBPgpPubFile}") == "ok"
 
     count, pinentry_log = getpin_count()

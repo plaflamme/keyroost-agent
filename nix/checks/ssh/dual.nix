@@ -72,11 +72,11 @@ in
 
     # Authenticate with PIV, then OpenPGP, then PIV again (auto-selected ephemeral mode)
     for pub_file in ["${pivPubFile}", "${pgpAuthPubFile}", "${pivPubFile}"]:
-        run_user("printf '123456\n' > /tmp/pinentry-responses")
+        pinentry.set_responses("123456")
         ssh_output = ssh_auth(pub_file)
         assert ssh_output == "ok", f"Expected 'ok', got {ssh_output!r}"
 
-    pinentry_log = host.succeed("cat /tmp/pinentry-commands.log")
+    pinentry_log = pinentry.read_log()
     assert "SETDESC Please unlock PIV card 87654321" in pinentry_log, f"Missing PIV SETDESC in pinentry log:\n{pinentry_log}"
     assert "SETDESC Please unlock OpenPGP card 05397FB1" in pinentry_log, f"Missing OpenPGP SETDESC in pinentry log:\n{pinentry_log}"
     assert pinentry_log.count("GETPIN") == 3, f"Expected 3 GETPIN calls in dual-applet ephemeral mode, got:\n{pinentry_log}"

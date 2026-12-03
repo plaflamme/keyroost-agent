@@ -46,17 +46,17 @@ in
 
     for principal, pub_file, allowed_signers in slots:
         # Test cancelled pinentry
-        host.succeed("printf 'ERR 83886179 Operation cancelled\n' > /tmp/pinentry-responses")
+        pinentry.cancel()
         host.fail(f"SSH_AUTH_SOCK={socket} ssh-keygen -Y sign -f {pub_file} -n file /tmp/payload")
 
         # Provide valid OpenPGP user PIN, sign, and verify
-        host.succeed("printf '123456\n' > /tmp/pinentry-responses")
+        pinentry.set_responses("123456")
         host.succeed(f"SSH_AUTH_SOCK={socket} ssh-keygen -Y sign -f {pub_file} -n file /tmp/payload")
         host.succeed(f"ssh-keygen -Y verify -f {allowed_signers} -I {principal} -n file -s /tmp/payload.sig < /tmp/payload")
         host.succeed("rm -f /tmp/payload.sig")
 
     # Verify mockPinentry was invoked with the expected card description and GETPIN count
-    pinentry_log = host.succeed("cat /tmp/pinentry-commands.log")
+    pinentry_log = pinentry.read_log()
     assert "SETDESC Please unlock OpenPGP card 05397FB1" in pinentry_log, f"Missing SETDESC in pinentry log:\n{pinentry_log}"
     assert pinentry_log.count("GETPIN") == 4, f"Expected 4 GETPIN calls, got:\n{pinentry_log}"
   '';

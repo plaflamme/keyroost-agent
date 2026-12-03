@@ -89,18 +89,18 @@ in
 
     # 2. SSH: ssh-keygen -Y sign and verify (verifies PW1_OTHER on the persistent session)
     run_user("printf 'hello dual protocol\n' > /tmp/payload")
-    run_user("printf '123456\n' > /tmp/pinentry-responses")
+    pinentry.set_responses("123456")
     run_user("ssh-keygen -Y sign -f ${authPubFile} -n file /tmp/payload")
     run_user("ssh-keygen -Y verify -f ${authAllowedSigners} -I auth@example -n file -s /tmp/payload.sig < /tmp/payload")
 
     # 3. GPG: detach-sign and verify (verifies PW1_SIGN)
-    run_user("printf '123456\n' > /tmp/pinentry-responses")
+    pinentry.set_responses("123456")
     run_user("gpg --batch --no-autostart --detach-sign -u ${fingerprint} -o /tmp/payload.asc /tmp/payload")
     run_user("gpg --batch --no-autostart --verify /tmp/payload.asc /tmp/payload")
 
     # 4. GPG: encrypt and decrypt (reuses verified PW1_OTHER on the same persistent session)
     run_user("gpg --batch --no-autostart --encrypt --trust-model always -r test@example.com -o /tmp/payload.gpg /tmp/payload")
-    run_user(": > /tmp/pinentry-responses")
+    pinentry.clear_responses()
     run_user("gpg --batch --no-autostart --decrypt -o /tmp/decrypted /tmp/payload.gpg")
     run_user("cmp /tmp/payload /tmp/decrypted")
 
@@ -110,7 +110,7 @@ in
 
     # Verify pinentry was called twice: once for PW1_OTHER (SSH Auth, reused by GPG Decrypt)
     # and once for PW1_SIGN (GPG Sign)
-    pinentry_log = host.succeed("cat /tmp/pinentry-commands.log")
+    pinentry_log = pinentry.read_log()
     assert "SETDESC Please unlock OpenPGP card 05397FB1" in pinentry_log, (
         f"Missing SSH SETDESC in pinentry log:\n{pinentry_log}"
     )

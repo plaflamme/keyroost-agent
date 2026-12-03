@@ -139,6 +139,8 @@ let
 
           def get_agent_pid():
               return run_user("systemctl --user show -p MainPID --value smithd.service").strip()
+
+          ${mockPinentry.pythonHelper}
         '';
       };
     };

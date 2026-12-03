@@ -37,7 +37,7 @@ in
     wait_for_agent_sockets(ssh=True)
 
     # First Auth SSH authentication prompts for PIN
-    run_user("printf '123456\n' > /tmp/pinentry-responses")
+    pinentry.set_responses("123456")
     ssh_output = ssh_auth("${authPubFile}")
     assert ssh_output == "ok", f"Expected 'ok', got {ssh_output!r}"
 
@@ -45,11 +45,11 @@ in
     keyroostctl("openpgp info")
 
     # Second Auth SSH authentication must prompt again because connection=ephemeral releases the card
-    run_user("printf '123456\n' > /tmp/pinentry-responses")
+    pinentry.set_responses("123456")
     ssh_output = ssh_auth("${authPubFile}")
     assert ssh_output == "ok", f"Expected 'ok', got {ssh_output!r}"
 
-    pinentry_log = host.succeed("cat /tmp/pinentry-commands.log")
+    pinentry_log = pinentry.read_log()
     assert "SETDESC Please unlock OpenPGP card 05397FB1" in pinentry_log, f"Missing SETDESC in pinentry log:\n{pinentry_log}"
     assert pinentry_log.count("GETPIN") == 2, f"Expected 2 GETPIN calls in ephemeral mode, got:\n{pinentry_log}"
   '';

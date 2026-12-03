@@ -56,7 +56,7 @@
     host.succeed(f"printf '%s\n' '{pubkeys['9d']}' > /tmp/slot-9d.pub")
     host.succeed(f"printf 'test@example %s\n' '{pubkeys['9d']}' > /tmp/allowed_signers_9d")
     host.succeed("printf 'hello 9d signing\n' > /tmp/payload-9d")
-    host.succeed("printf '123456\n' > /tmp/pinentry-responses")
+    pinentry.set_responses("123456")
     host.succeed(
         f"SSH_AUTH_SOCK={explicit_sock} ssh-keygen -Y sign -f /tmp/slot-9d.pub -n file /tmp/payload-9d"
     )

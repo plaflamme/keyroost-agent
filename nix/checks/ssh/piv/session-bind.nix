@@ -47,7 +47,7 @@ in
     wait_for_agent_sockets(ssh=True)
 
     user = run_user("id -un").strip()
-    run_user("printf '123456\n123456\n' > /tmp/pinentry-responses")
+    pinentry.set_responses("123456", "123456")
 
     # 1. Direct SSH authentication binds a single non-forwarding session.
     direct_out = run_user(

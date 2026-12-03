@@ -1,12 +1,16 @@
 { pkgs }:
-pkgs.writeScriptBin "pinentry" ''
+let
+  responsesPath = "/tmp/pinentry-responses";
+  logPath = "/tmp/pinentry-commands.log";
+
+  pkg = pkgs.writeScriptBin "pinentry" ''
   #!${pkgs.python3}/bin/python3
   import fcntl
   import os
   import sys
 
-  responses_path = os.environ.get("MOCK_PINENTRY_RESPONSES", "/tmp/pinentry-responses")
-  log_path = os.environ.get("MOCK_PINENTRY_LOG", "/tmp/pinentry-commands.log")
+  responses_path = os.environ.get("MOCK_PINENTRY_RESPONSES", "${responsesPath}")
+  log_path = os.environ.get("MOCK_PINENTRY_LOG", "${logPath}")
 
 
   def reply(line: str) -> None:
@@ -69,4 +73,33 @@ pkgs.writeScriptBin "pinentry" ''
               reply("OK")
       else:
           reply("OK")
-''
+  '';
+in
+pkg.overrideAttrs (old: {
+  passthru = (old.passthru or { }) // {
+    inherit responsesPath logPath;
+    pythonHelper = ''
+      class MockPinentry:
+          responses_path = "${responsesPath}"
+          log_path = "${logPath}"
+
+          def set_responses(self, *responses: str) -> None:
+              content = "".join(f"{r}\n" for r in responses)
+              host.succeed(
+                  f"printf %s {shlex.quote(content)} > {self.responses_path} "
+                  f"&& chmod 666 {self.responses_path}"
+              )
+
+          def clear_responses(self) -> None:
+              self.set_responses()
+
+          def cancel(self) -> None:
+              self.set_responses("ERR 83886179 Operation cancelled")
+
+          def read_log(self) -> str:
+              return host.succeed(f"cat {self.log_path}")
+
+      pinentry = MockPinentry()
+    '';
+  };
+})

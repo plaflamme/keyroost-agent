@@ -67,13 +67,13 @@ in
 
     def read_new_log():
         global log_offset
-        full_log = host.succeed("cat /tmp/pinentry-commands.log")
+        full_log = pinentry.read_log()
         delta = full_log[log_offset:]
         log_offset = len(full_log)
         return delta
 
     # 1. PIV SSH auth enables external password cache with PIV keyinfo
-    run_user("printf '123456\n' > /tmp/pinentry-responses")
+    pinentry.set_responses("123456")
     assert ssh_auth("${pivPubFile}") == "ok"
 
     piv_log = read_new_log()
@@ -83,7 +83,7 @@ in
     assert piv_log.count("GETPIN") == 1, f"Expected 1 GETPIN for PIV auth:\n{piv_log}"
 
     # 2. OpenPGP SSH auth enables external password cache with OpenPGP keyinfo
-    run_user("printf '123456\n' > /tmp/pinentry-responses")
+    pinentry.set_responses("123456")
     assert ssh_auth("${pgpAuthPubFile}") == "ok"
 
     pgp_log = read_new_log()
@@ -94,7 +94,7 @@ in
 
     # 3. Wrong PIN from external-cache-enabled prompt retries once with SETERROR
     #    and WITHOUT allow-external-password-cache or SETKEYINFO
-    run_user("printf '000000\n123456\n' > /tmp/pinentry-responses")
+    pinentry.set_responses("000000", "123456")
     assert ssh_auth("${pivPubFile}") == "ok"
 
     retry_log = read_new_log()

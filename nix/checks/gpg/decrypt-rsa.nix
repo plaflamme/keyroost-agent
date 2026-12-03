@@ -166,7 +166,7 @@ in
     wait_for_agent_sockets(ssh=False, gpg=True)
 
     # 1. Decrypt deterministic 513-byte signed RSA-4096 MPI (leading 0x00 sign byte)
-    run_user("printf '123456\n' > /tmp/pinentry-responses")
+    pinentry.set_responses("123456")
     decrypted_513 = run_user("gpg --batch --no-autostart --decrypt ${msg513File}")
     assert decrypted_513 == "hello rsa4096 513-byte mpi\n", f"Unexpected plaintext: {decrypted_513!r}"
 

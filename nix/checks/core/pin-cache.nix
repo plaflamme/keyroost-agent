@@ -81,11 +81,11 @@ in
     assert run_user("printf %s $SSH_AUTH_SOCK") == ssh_socket
 
     def getpin_count():
-        log = host.succeed("cat /tmp/pinentry-commands.log")
+        log = pinentry.read_log()
         return log.count("GETPIN"), log
 
     # 1. PIV SSH auth prompts once and caches the PIN across ephemeral sessions
-    run_user("printf '123456\n' > /tmp/pinentry-responses")
+    pinentry.set_responses("123456")
     assert ssh_auth("${pivPubFile}") == "ok"
     assert ssh_auth("${pivPubFile}") == "ok"
 
@@ -95,7 +95,7 @@ in
 
     # 2. OpenPGP SSH auth prompts once and caches across both Auth and Sign keys,
     #    and switching back to PIV still hits the PIV cache without reprompting.
-    run_user("printf '123456\n' > /tmp/pinentry-responses")
+    pinentry.set_responses("123456")
     assert ssh_auth("${pgpAuthPubFile}") == "ok"
     assert ssh_auth("${pgpSignPubFile}") == "ok"
     assert ssh_auth("${pivPubFile}") == "ok"
@@ -107,12 +107,12 @@ in
     # 3. ssh-add -D clears the in-memory PIN cache for both applets
     run_user("ssh-add -D")
 
-    run_user("printf '123456\n' > /tmp/pinentry-responses")
+    pinentry.set_responses("123456")
     assert ssh_auth("${pivPubFile}") == "ok"
     count, pinentry_log = getpin_count()
     assert count == 3, f"Expected 3 GETPIN calls after ssh-add -D + PIV auth, got {count}:\n{pinentry_log}"
 
-    run_user("printf '123456\n' > /tmp/pinentry-responses")
+    pinentry.set_responses("123456")
     assert ssh_auth("${pgpAuthPubFile}") == "ok"
     count, pinentry_log = getpin_count()
     assert count == 4, f"Expected 4 GETPIN calls after ssh-add -D + OpenPGP auth, got {count}:\n{pinentry_log}"
@@ -121,7 +121,7 @@ in
     #    then provide the new PIN via pinentry and verify auth succeeds and caches it.
     keyroostctl("piv pin change --pin env:PIN --new-pin env:NEW_PIN", pin="123456", NEW_PIN="654321")
 
-    run_user("printf '654321\n' > /tmp/pinentry-responses")
+    pinentry.set_responses("654321")
     assert ssh_auth("${pivPubFile}") == "ok"
     count, pinentry_log = getpin_count()
     assert count == 5, f"Expected 5 GETPIN calls after stale cached PIV PIN eviction, got {count}:\n{pinentry_log}"

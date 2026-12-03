@@ -50,14 +50,14 @@ in
     assert run_user("printf %s $SSH_AUTH_SOCK") == ssh_socket
 
     # Provide the valid PIV PIN via mockPinentry
-    run_user("printf '123456\n' > /tmp/pinentry-responses")
+    pinentry.set_responses("123456")
 
     # Authenticate over SSH using the socket-activated smithd and SSH_AUTH_SOCK
     ssh_output = ssh_auth("${pubKeyFile}")
     assert ssh_output == "ok", f"Expected 'ok', got {ssh_output!r}"
 
     # Verify mockPinentry was invoked with the expected card description and GETPIN
-    pinentry_log = host.succeed("cat /tmp/pinentry-commands.log")
+    pinentry_log = pinentry.read_log()
     assert "SETDESC Please unlock PIV card 87654321" in pinentry_log, f"Missing SETDESC in pinentry log:\n{pinentry_log}"
     assert pinentry_log.count("GETPIN") == 1, f"Expected 1 GETPIN call, got:\n{pinentry_log}"
   '';

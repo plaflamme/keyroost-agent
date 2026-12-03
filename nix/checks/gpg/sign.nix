@@ -70,18 +70,18 @@ in
     run_user("printf 'hello gpg signing\n' > /tmp/payload")
 
     # Cancelled pinentry must fail signing
-    run_user("printf 'ERR 83886179 Operation cancelled\n' > /tmp/pinentry-responses")
+    pinentry.cancel()
     run_user_fail(
         "gpg --batch --no-autostart --detach-sign -u ${fingerprint} -o /tmp/payload.sig /tmp/payload"
     )
 
     # Valid PIN produces a signature verified by gpg --verify
-    run_user("printf '123456\n' > /tmp/pinentry-responses")
+    pinentry.set_responses("123456")
     run_user("gpg --batch --no-autostart --detach-sign -u ${fingerprint} -o /tmp/payload.sig /tmp/payload")
     run_user("gpg --batch --no-autostart --verify /tmp/payload.sig /tmp/payload")
 
     # Verify mockPinentry was invoked with the GPG key description and GETPIN count
-    pinentry_log = host.succeed("cat /tmp/pinentry-commands.log")
+    pinentry_log = pinentry.read_log()
     assert "Test User <test@example.com>" in pinentry_log, (
         f"Missing key description in pinentry log:\n{pinentry_log}"
     )

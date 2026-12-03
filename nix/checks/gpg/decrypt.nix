@@ -67,16 +67,16 @@ in
     )
 
     # Cancelled pinentry must fail decryption
-    run_user("printf 'ERR 83886179 Operation cancelled\n' > /tmp/pinentry-responses")
+    pinentry.cancel()
     run_user_fail("gpg --batch --no-autostart --decrypt -o /tmp/decrypted /tmp/payload.gpg")
 
     # Valid PIN decrypts back to the exact original plaintext
-    run_user("printf '123456\n' > /tmp/pinentry-responses")
+    pinentry.set_responses("123456")
     run_user("gpg --batch --no-autostart --decrypt -o /tmp/decrypted /tmp/payload.gpg")
     run_user("cmp /tmp/payload /tmp/decrypted")
 
     # Verify mockPinentry was invoked with the GPG key description and GETPIN count
-    pinentry_log = host.succeed("cat /tmp/pinentry-commands.log")
+    pinentry_log = pinentry.read_log()
     assert "Test User <test@example.com>" in pinentry_log, (
         f"Missing key description in pinentry log:\n{pinentry_log}"
     )
