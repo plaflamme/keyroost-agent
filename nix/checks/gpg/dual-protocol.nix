@@ -27,20 +27,24 @@ let
 in
 {
   nodes.host = {
-    users.users.testuser = {
-      isNormalUser = true;
-      linger = true;
-    };
+    home-manager.users.testuser = {
+      programs.gpg = {
+        enable = true;
+        publicKeys = [
+          {
+            source = pubKeyFile;
+            trust = 5;
+          }
+        ];
+      };
 
-    # Ensure Home Manager links user systemd socket units before linger-users starts user@1000.
-    systemd.services."home-manager-testuser".before = [ "linger-users.service" ];
-
-    home-manager.users.testuser.services.smith-agent = {
-      enable = true;
-      ssh.enable = true;
-      gpg.enable = true;
-      applets = "openpgp";
-      connection = "persistent";
+      services.smith-agent = {
+        enable = true;
+        ssh.enable = true;
+        gpg.enable = true;
+        applets = "openpgp";
+        connection = "persistent";
+      };
     };
 
     services.sftcrd.config = {
@@ -69,12 +73,6 @@ in
 
     assert run_user("printf %s $SSH_AUTH_SOCK") == ssh_socket
     assert run_user("gpgconf --list-dirs agent-socket").strip() == gpg_socket
-
-    # Import only the public OpenPGP key into the user's default GNUPGHOME
-    # Pre-create ~/.gnupg so GnuPG 2.4 uses pubring.kbx instead of enabling keyboxd.
-    run_user('mkdir -p "$HOME/.gnupg" && chmod 700 "$HOME/.gnupg"')
-    run_user("gpg --batch --no-autostart --import ${pubKeyFile}")
-    run_user('test ! -d "$HOME/.gnupg/private-keys-v1.d" || [ -z "$(ls -A "$HOME/.gnupg/private-keys-v1.d")" ]')
 
     # 1. SSH: ssh-add -L triggers socket activation and lists Auth + Sign identities
     identities = run_user("ssh-add -L").strip()

@@ -84,14 +84,6 @@ let
 in
 {
   nodes.host = {
-    users.users.testuser = {
-      isNormalUser = true;
-      linger = true;
-    };
-
-    # Ensure Home Manager links user systemd socket units before linger-users starts user@1000.
-    systemd.services."home-manager-testuser".before = [ "linger-users.service" ];
-
     home-manager.users.testuser = {
       programs.gpg = {
         enable = true;

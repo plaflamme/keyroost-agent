@@ -44,16 +44,22 @@ let
                 home-manager.nixosModules.home-manager
               ];
 
+              users.users.testuser = {
+                isNormalUser = true;
+                linger = true;
+              };
+
+              # Ensure Home Manager links user systemd socket units before linger-users starts user@1000.
+              systemd.services."home-manager-testuser".before = [ "linger-users.service" ];
+
               home-manager.useGlobalPkgs = true;
-              home-manager.users = lib.mkIf (config.users.users ? testuser) {
-                testuser = {
-                  imports = [ smithAgentModule ];
-                  home.stateVersion = "26.11";
-                  programs.bash.enable = true;
-                  services.smith-agent = {
-                    package = smith-agent;
-                    pinentry.package = lib.mkDefault mockPinentry;
-                  };
+              home-manager.users.testuser = {
+                imports = [ smithAgentModule ];
+                home.stateVersion = "26.11";
+                programs.bash.enable = true;
+                services.smith-agent = {
+                  package = smith-agent;
+                  pinentry.package = lib.mkDefault mockPinentry;
                 };
               };
 
@@ -101,6 +107,10 @@ let
           def run_user(cmd):
               inner = f"XDG_RUNTIME_DIR=/run/user/1000 bash -il -c {shlex.quote(cmd)}"
               return host.succeed(f"su - testuser -c {shlex.quote(inner)}")
+
+          def run_user_fail(cmd):
+              inner = f"XDG_RUNTIME_DIR=/run/user/1000 bash -il -c {shlex.quote(cmd)}"
+              return host.fail(f"su - testuser -c {shlex.quote(inner)}")
 
           def wait_for_sshd():
               host.wait_for_unit("sshd.service")

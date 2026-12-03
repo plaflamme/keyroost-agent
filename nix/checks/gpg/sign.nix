@@ -23,65 +23,62 @@ let
   '';
 in
 {
-  nodes.host.services.sftcrd.config = {
-    pgp.slots = {
-      sign.key = ''
-        -----BEGIN PRIVATE KEY-----
-        MC4CAQAwBQYDK2VwBCIEIPKfAnomN2aIqLDYpfKVtY44p0gk3dIeL+8i2z5Lxdkn
-        -----END PRIVATE KEY-----
-      '';
+  nodes.host = {
+    home-manager.users.testuser = {
+      programs.gpg = {
+        enable = true;
+        publicKeys = [
+          {
+            source = pubKeyFile;
+            trust = 5;
+          }
+        ];
+      };
+
+      services.smith-agent = {
+        enable = true;
+        ssh.enable = false;
+        gpg.enable = true;
+      };
+    };
+
+    services.sftcrd.config = {
+      pgp.slots = {
+        sign.key = ''
+          -----BEGIN PRIVATE KEY-----
+          MC4CAQAwBQYDK2VwBCIEIPKfAnomN2aIqLDYpfKVtY44p0gk3dIeL+8i2z5Lxdkn
+          -----END PRIVATE KEY-----
+        '';
+      };
     };
   };
 
   testScript = ''
-    gnupghome = "/tmp/gnupg"
-    host.succeed(f"mkdir -p {gnupghome} && chmod 700 {gnupghome}")
-
-    # Import only the public key — no private key files in private-keys-v1.d
-    host.succeed(f"GNUPGHOME={gnupghome} gpg --batch --no-autostart --import ${pubKeyFile}")
-    host.succeed(
-        f"test ! -d {gnupghome}/private-keys-v1.d || [ -z \"$(ls -A {gnupghome}/private-keys-v1.d)\" ]"
-    )
-
-    # Resolve the exact agent socket path that gpg will connect to for this GNUPGHOME
-    agent_socket = host.succeed(f"GNUPGHOME={gnupghome} gpgconf --list-dirs agent-socket").strip()
-    host.succeed(f"mkdir -p \"$(dirname {agent_socket})\"")
-
-    # Start smithd serving the GPG Assuan protocol on that socket
-    host.succeed(f"smithd --gpg-socket {agent_socket} >/tmp/smithd.log 2>&1 &")
-    host.wait_for_file(agent_socket)
+    wait_for_agent_sockets(ssh=False, gpg=True)
 
     # Verify KEYINFO --list exposes the card Sign keygrip
-    keyinfo_out = host.succeed(
-        f"GNUPGHOME={gnupghome} gpg-connect-agent --no-autostart 'KEYINFO --list' /bye"
-    )
+    keyinfo_out = run_user("gpg-connect-agent --no-autostart 'KEYINFO --list' /bye")
     assert "${signKeygrip}" in keyinfo_out, f"Missing Sign keygrip in KEYINFO:\n{keyinfo_out}"
 
     # Verify gpg --list-secret-keys discovers the card key via smithd
-    secret_keys = host.succeed(
-        f"GNUPGHOME={gnupghome} gpg --batch --no-autostart --list-secret-keys --with-keygrip"
+    secret_keys = run_user("gpg --batch --no-autostart --list-secret-keys --with-keygrip")
+    assert "${fingerprint}" in secret_keys.replace(" ", ""), (
+        f"Missing fingerprint in --list-secret-keys:\n{secret_keys}"
     )
-    assert "${fingerprint}" in secret_keys, f"Missing fingerprint in --list-secret-keys:\n{secret_keys}"
     assert "${signKeygrip}" in secret_keys, f"Missing Sign keygrip in --list-secret-keys:\n{secret_keys}"
 
-    host.succeed("printf 'hello gpg signing\n' > /tmp/payload")
+    run_user("printf 'hello gpg signing\n' > /tmp/payload")
 
     # Cancelled pinentry must fail signing
-    host.succeed("printf 'ERR 83886179 Operation cancelled\n' > /tmp/pinentry-responses")
-    host.fail(
-        f"GNUPGHOME={gnupghome} gpg --batch --no-autostart --detach-sign "
-        f"-u ${fingerprint} -o /tmp/payload.sig /tmp/payload"
+    run_user("printf 'ERR 83886179 Operation cancelled\n' > /tmp/pinentry-responses")
+    run_user_fail(
+        "gpg --batch --no-autostart --detach-sign -u ${fingerprint} -o /tmp/payload.sig /tmp/payload"
     )
 
     # Valid PIN produces a signature verified by gpg --verify
-    host.succeed("printf '123456\n' > /tmp/pinentry-responses")
-    host.succeed(
-        f"GNUPGHOME={gnupghome} gpg --batch --no-autostart --detach-sign "
-        f"-u ${fingerprint} -o /tmp/payload.sig /tmp/payload"
-    )
-    host.succeed(
-        f"GNUPGHOME={gnupghome} gpg --batch --no-autostart --verify /tmp/payload.sig /tmp/payload"
-    )
+    run_user("printf '123456\n' > /tmp/pinentry-responses")
+    run_user("gpg --batch --no-autostart --detach-sign -u ${fingerprint} -o /tmp/payload.sig /tmp/payload")
+    run_user("gpg --batch --no-autostart --verify /tmp/payload.sig /tmp/payload")
 
     # Verify mockPinentry was invoked with the GPG key description and GETPIN count
     pinentry_log = host.succeed("cat /tmp/pinentry-commands.log")
