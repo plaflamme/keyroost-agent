@@ -326,7 +326,7 @@ impl PivCard {
         &self,
         slot: Slot,
         key_alg: KeyAlg,
-        expected_serial: Option<u128>,
+        expected_serial: u128,
         prepared: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
@@ -658,7 +658,7 @@ mod tests {
             .sign_raw(
                 Slot::Authentication,
                 KeyAlg::Ed25519,
-                Some(2002),
+                2002,
                 b"msg1",
                 None,
                 None,
@@ -681,7 +681,7 @@ mod tests {
             .sign_raw(
                 Slot::Authentication,
                 KeyAlg::Ed25519,
-                Some(2002),
+                2002,
                 b"msg2",
                 None,
                 None,
@@ -734,7 +734,7 @@ mod tests {
             .sign_raw(
                 Slot::Authentication,
                 KeyAlg::Ed25519,
-                Some(2002),
+                2002,
                 b"msg",
                 None,
                 None,
@@ -779,7 +779,7 @@ mod tests {
             .sign_raw(
                 Slot::Authentication,
                 KeyAlg::Ed25519,
-                Some(1001),
+                1001,
                 b"msg-a",
                 None,
                 None,
@@ -790,7 +790,7 @@ mod tests {
             .sign_raw(
                 Slot::Authentication,
                 KeyAlg::Ed25519,
-                Some(2002),
+                2002,
                 b"msg-b",
                 None,
                 None,
@@ -841,7 +841,7 @@ mod tests {
             .sign_raw(
                 Slot::Authentication,
                 KeyAlg::Ed25519,
-                Some(1001),
+                1001,
                 b"msg",
                 None,
                 None,
@@ -852,7 +852,7 @@ mod tests {
         assert_eq!(pin_provider.pinentry().prompts(), 0);
         assert_eq!(opener.verify_calls(), Vec::<(String, u128)>::new());
 
-        // Moving pinned card 2002 to reader 02 00 still works (even with expected_serial = None).
+        // Moving pinned card 2002 to reader 02 00 still works.
         opener.set_readers(vec![
             ("Yubico YubiKey CCID 00 00".to_owned(), entry_a.clone()),
             ("Yubico YubiKey CCID 02 00".to_owned(), entry_b),
@@ -861,7 +861,7 @@ mod tests {
             .sign_raw(
                 Slot::Authentication,
                 KeyAlg::Ed25519,
-                None,
+                2002,
                 b"msg",
                 None,
                 None,
@@ -874,7 +874,7 @@ mod tests {
             vec![("Yubico YubiKey CCID 02 00".to_owned(), 2002)]
         );
 
-        // Unplugging pinned card 2002 leaves only 1001: list_keys is empty and sign_raw(None)
+        // Unplugging pinned card 2002 leaves only 1001: list_keys is empty and sign_raw(2002)
         // returns NotFound without prompting or verifying PIN on 1001.
         opener.set_readers(vec![("Yubico YubiKey CCID 00 00".to_owned(), entry_a)]);
         let prompts_before = pin_provider.pinentry().prompts();
@@ -884,7 +884,7 @@ mod tests {
             .sign_raw(
                 Slot::Authentication,
                 KeyAlg::Ed25519,
-                None,
+                2002,
                 b"msg2",
                 None,
                 None,

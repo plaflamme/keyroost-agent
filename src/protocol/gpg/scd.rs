@@ -772,7 +772,7 @@ mod tests {
         fn sign_raw(
             &self,
             _slot: KeyCrt,
-            _expected_serial: Option<u128>,
+            _expected_serial: u128,
             _data: &[u8],
             _prompt_desc: Option<&str>,
             _prompt_env: Option<&PinentryEnv>,
@@ -783,7 +783,7 @@ mod tests {
 
         fn decrypt_rsa(
             &self,
-            _expected_serial: Option<u128>,
+            _expected_serial: u128,
             _cryptogram: &[u8],
             _prompt_desc: Option<&str>,
             _prompt_env: Option<&PinentryEnv>,
@@ -794,7 +794,7 @@ mod tests {
 
         fn decrypt_ecdh(
             &self,
-            _expected_serial: Option<u128>,
+            _expected_serial: u128,
             _ephemeral_point: &[u8],
             _prompt_desc: Option<&str>,
             _prompt_env: Option<&PinentryEnv>,

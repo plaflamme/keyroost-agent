@@ -771,7 +771,7 @@ async fn execute_sign<C: GpgCardBackend>(
     prompt_env: Option<&PinentryEnv>,
 ) -> Result<(AlgorithmAttributes, CardOperationOutcome<Vec<u8>>), (u32, String)> {
     let prepared = prepare_sign_input(cached.attrs, hash_algo, digest)?;
-    let expected_serial = Some(cached.serial);
+    let expected_serial = cached.serial;
 
     let first_attempt = card
         .sign_raw(
@@ -805,7 +805,7 @@ async fn execute_sign<C: GpgCardBackend>(
     let outcome = card
         .sign_raw(
             fresh.slot,
-            Some(fresh.serial),
+            fresh.serial,
             &fresh_prepared,
             prompt_desc,
             prompt_env,
@@ -1005,7 +1005,7 @@ async fn execute_decrypt<C: GpgCardBackend>(
     prompt_desc: Option<&str>,
     prompt_env: Option<&PinentryEnv>,
 ) -> Result<(AlgorithmAttributes, CardOperationOutcome<Vec<u8>>), (u32, String)> {
-    let expected_serial = Some(cached.serial);
+    let expected_serial = cached.serial;
     let first_attempt = run_decrypt_op(
         card,
         cached.attrs,
@@ -1036,7 +1036,7 @@ async fn execute_decrypt<C: GpgCardBackend>(
     let outcome = run_decrypt_op(
         card,
         fresh.attrs,
-        Some(fresh.serial),
+        fresh.serial,
         enc_val,
         prompt_desc,
         prompt_env,
@@ -1063,7 +1063,7 @@ impl DecryptOpError {
 async fn run_decrypt_op<C: GpgCardBackend>(
     card: &C,
     attrs: AlgorithmAttributes,
-    expected_serial: Option<u128>,
+    expected_serial: u128,
     enc_val: &EncVal,
     prompt_desc: Option<&str>,
     prompt_env: Option<&PinentryEnv>,
@@ -1348,7 +1348,7 @@ mod tests {
     #[derive(Clone)]
     struct MockCallRecord {
         slot: Option<KeyCrt>,
-        expected_serial: Option<u128>,
+        expected_serial: u128,
         input: Vec<u8>,
         prompt_desc: Option<String>,
         prompt_env: Option<PinentryEnv>,
@@ -1483,7 +1483,7 @@ mod tests {
         fn sign_raw(
             &self,
             slot: KeyCrt,
-            expected_serial: Option<u128>,
+            expected_serial: u128,
             data: &[u8],
             prompt_desc: Option<&str>,
             prompt_env: Option<&PinentryEnv>,
@@ -1506,7 +1506,7 @@ mod tests {
 
         fn decrypt_rsa(
             &self,
-            expected_serial: Option<u128>,
+            expected_serial: u128,
             cryptogram: &[u8],
             prompt_desc: Option<&str>,
             prompt_env: Option<&PinentryEnv>,
@@ -1529,7 +1529,7 @@ mod tests {
 
         fn decrypt_ecdh(
             &self,
-            expected_serial: Option<u128>,
+            expected_serial: u128,
             ephemeral_point: &[u8],
             prompt_desc: Option<&str>,
             prompt_env: Option<&PinentryEnv>,
@@ -2306,8 +2306,8 @@ mod tests {
 
         let calls = card.sign_calls();
         assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0].expected_serial, Some(10));
-        assert_eq!(calls[1].expected_serial, Some(20));
+        assert_eq!(calls[0].expected_serial, 10);
+        assert_eq!(calls[1].expected_serial, 20);
 
         client.command("BYE").await;
         handle.await.unwrap();

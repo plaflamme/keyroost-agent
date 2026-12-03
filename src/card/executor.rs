@@ -248,13 +248,14 @@ impl<D: CardDriver> CardExecutor<D> {
     /// pinned serial in `filter`), falling back to reader re-discovery on miss/drift/error.
     pub(super) async fn route_operation<T>(
         &self,
-        expected_serial: Option<u128>,
+        expected_serial: u128,
         build_req: impl Fn(Option<u128>, WorkerReply<(u128, CardOperationOutcome<T>)>) -> D::Request,
     ) -> Result<CardOperationOutcome<T>, crate::Error>
     where
         T: Send + 'static,
     {
-        let Ok(effective_serial) = self.filter.resolve_expected_serial(expected_serial) else {
+        let Ok(effective_serial) = self.filter.resolve_expected_serial(Some(expected_serial))
+        else {
             return Ok(CardOperationOutcome::NotFound);
         };
         route_by_serial(

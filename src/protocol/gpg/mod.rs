@@ -39,7 +39,7 @@ pub(crate) trait GpgCardBackend: Clone + Send + Sync + 'static {
     fn sign_raw(
         &self,
         slot: KeyCrt,
-        expected_serial: Option<u128>,
+        expected_serial: u128,
         data: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
@@ -47,7 +47,7 @@ pub(crate) trait GpgCardBackend: Clone + Send + Sync + 'static {
 
     fn decrypt_rsa(
         &self,
-        expected_serial: Option<u128>,
+        expected_serial: u128,
         cryptogram: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
@@ -55,7 +55,7 @@ pub(crate) trait GpgCardBackend: Clone + Send + Sync + 'static {
 
     fn decrypt_ecdh(
         &self,
-        expected_serial: Option<u128>,
+        expected_serial: u128,
         ephemeral_point: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
@@ -79,7 +79,7 @@ impl GpgCardBackend for OpenPgpCard {
     fn sign_raw(
         &self,
         slot: KeyCrt,
-        expected_serial: Option<u128>,
+        expected_serial: u128,
         data: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
@@ -89,7 +89,7 @@ impl GpgCardBackend for OpenPgpCard {
 
     fn decrypt_rsa(
         &self,
-        expected_serial: Option<u128>,
+        expected_serial: u128,
         cryptogram: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
@@ -99,7 +99,7 @@ impl GpgCardBackend for OpenPgpCard {
 
     fn decrypt_ecdh(
         &self,
-        expected_serial: Option<u128>,
+        expected_serial: u128,
         ephemeral_point: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,

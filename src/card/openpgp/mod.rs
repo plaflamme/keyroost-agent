@@ -434,7 +434,7 @@ impl OpenPgpCard {
     pub(crate) async fn sign_raw(
         &self,
         slot: KeyCrt,
-        expected_serial: Option<u128>,
+        expected_serial: u128,
         data: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
@@ -453,7 +453,7 @@ impl OpenPgpCard {
 
     pub(crate) async fn decrypt_rsa(
         &self,
-        expected_serial: Option<u128>,
+        expected_serial: u128,
         cryptogram: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
@@ -473,7 +473,7 @@ impl OpenPgpCard {
 
     pub(crate) async fn decrypt_ecdh(
         &self,
-        expected_serial: Option<u128>,
+        expected_serial: u128,
         ephemeral_point: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
@@ -830,7 +830,7 @@ mod tests {
             .unwrap();
 
         let sig = card
-            .sign_raw(KeyCrt::Auth, Some(0x2002), b"msg", None, None)
+            .sign_raw(KeyCrt::Auth, 0x2002, b"msg", None, None)
             .await
             .unwrap();
         assert_eq!(sig, CardOperationOutcome::Completed(vec![0xBB; 64]));
@@ -846,7 +846,7 @@ mod tests {
         ]);
 
         let dec = card
-            .decrypt_ecdh(Some(0x2002), &[0x40; 32], None, None)
+            .decrypt_ecdh(0x2002, &[0x40; 32], None, None)
             .await
             .unwrap();
         assert_eq!(dec, CardOperationOutcome::Completed(vec![0x2B; 32]));
@@ -890,7 +890,7 @@ mod tests {
         opener.set_readers(vec![("Yubico YubiKey CCID 01 00".to_owned(), entry_a)]);
 
         let outcome = card
-            .sign_raw(KeyCrt::Auth, Some(0x2002), b"msg", None, None)
+            .sign_raw(KeyCrt::Auth, 0x2002, b"msg", None, None)
             .await
             .unwrap();
         assert_eq!(outcome, CardOperationOutcome::NotFound);
@@ -926,11 +926,11 @@ mod tests {
 
         // Signing on both cards reuses their already-open persistent sessions.
         let sig_a = card
-            .sign_raw(KeyCrt::Auth, Some(0x1001), b"msg-a", None, None)
+            .sign_raw(KeyCrt::Auth, 0x1001, b"msg-a", None, None)
             .await
             .unwrap();
         let sig_b = card
-            .sign_raw(KeyCrt::Auth, Some(0x2002), b"msg-b", None, None)
+            .sign_raw(KeyCrt::Auth, 0x2002, b"msg-b", None, None)
             .await
             .unwrap();
         assert_eq!(sig_a, CardOperationOutcome::Completed(vec![0xAA; 64]));
@@ -979,20 +979,20 @@ mod tests {
 
         // Targeting non-pinned serial 0x1001 returns NotFound without touching pinentry.
         let mismatch = card
-            .sign_raw(KeyCrt::Auth, Some(0x1001), b"msg", None, None)
+            .sign_raw(KeyCrt::Auth, 0x1001, b"msg", None, None)
             .await
             .unwrap();
         assert_eq!(mismatch, CardOperationOutcome::NotFound);
         assert_eq!(pin_provider.pinentry().prompts(), 0);
         assert_eq!(opener.verify_calls(), Vec::<(String, u128)>::new());
 
-        // Moving pinned card 0x2002 to reader 02 00 still works (even with expected_serial = None).
+        // Moving pinned card 0x2002 to reader 02 00 still works.
         opener.set_readers(vec![
             ("Yubico YubiKey CCID 00 00".to_owned(), entry_a.clone()),
             ("Yubico YubiKey CCID 02 00".to_owned(), entry_b),
         ]);
         let dec = card
-            .decrypt_ecdh(None, &[0x40; 32], None, None)
+            .decrypt_ecdh(0x2002, &[0x40; 32], None, None)
             .await
             .unwrap();
         assert_eq!(dec, CardOperationOutcome::Completed(vec![0x2B; 32]));
@@ -1002,14 +1002,14 @@ mod tests {
         );
 
         // Unplugging pinned card 0x2002 leaves only 0x1001: list_keys is empty, card_status fails,
-        // and sign_raw(None) returns NotFound without prompting or verifying PIN on 0x1001.
+        // and sign_raw(0x2002) returns NotFound without prompting or verifying PIN on 0x1001.
         opener.set_readers(vec![("Yubico YubiKey CCID 00 00".to_owned(), entry_a)]);
         let prompts_before = pin_provider.pinentry().prompts();
         let verifies_before = opener.verify_calls().len();
         assert!(card.list_keys(&[KeyCrt::Auth]).await.unwrap().is_empty());
         assert!(card.card_status().await.is_err());
         let missing = card
-            .sign_raw(KeyCrt::Auth, None, b"msg2", None, None)
+            .sign_raw(KeyCrt::Auth, 0x2002, b"msg2", None, None)
             .await
             .unwrap();
         assert_eq!(missing, CardOperationOutcome::NotFound);
