@@ -45,15 +45,29 @@ pub(super) trait CardDriver: Send + Sync + 'static {
     fn on_disconnect_all(&self) {}
 }
 
+#[derive(Clone, Default)]
+struct ReaderLock(Arc<tokio::sync::Mutex<()>>);
+
+impl ReaderLock {
+    async fn run_blocking<F, R>(&self, f: F) -> Result<R, tokio::task::JoinError>
+    where
+        F: FnOnce() -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        let _guard = self.0.lock().await;
+        tokio::task::spawn_blocking(f).await
+    }
+}
+
 enum ExecutorBackend<Req> {
-    Ephemeral,
+    Ephemeral(ReaderPool<ReaderLock>),
     Persistent(ReaderPool<PersistentWorker<Req>>),
 }
 
 impl<Req> Clone for ExecutorBackend<Req> {
     fn clone(&self) -> Self {
         match self {
-            Self::Ephemeral => Self::Ephemeral,
+            Self::Ephemeral(pool) => Self::Ephemeral(pool.clone()),
             Self::Persistent(pool) => Self::Persistent(pool.clone()),
         }
     }
@@ -82,7 +96,7 @@ impl<D: CardDriver> Clone for CardExecutor<D> {
 impl<D: CardDriver> CardExecutor<D> {
     pub(super) fn new(filter: CardFilter, driver: D, connection_mode: ConnectionMode) -> Self {
         let backend = match connection_mode {
-            ConnectionMode::Ephemeral => ExecutorBackend::Ephemeral,
+            ConnectionMode::Ephemeral => ExecutorBackend::Ephemeral(ReaderPool::new()),
             ConnectionMode::Persistent => ExecutorBackend::Persistent(ReaderPool::new()),
         };
         Self {
@@ -95,7 +109,7 @@ impl<D: CardDriver> CardExecutor<D> {
 
     pub(super) const fn connection_mode(&self) -> ConnectionMode {
         match self.backend {
-            ExecutorBackend::Ephemeral => ConnectionMode::Ephemeral,
+            ExecutorBackend::Ephemeral(_) => ConnectionMode::Ephemeral,
             ExecutorBackend::Persistent(_) => ConnectionMode::Persistent,
         }
     }
@@ -160,12 +174,13 @@ impl<D: CardDriver> CardExecutor<D> {
         R: Send + 'static,
     {
         match &self.backend {
-            ExecutorBackend::Ephemeral => {
+            ExecutorBackend::Ephemeral(pool) => {
                 let (reply_tx, reply_rx) = oneshot::channel();
                 let req = build_req(reply_tx);
                 let driver = Arc::clone(&self.driver);
+                let lock = pool.get_or_insert_with(reader, ReaderLock::default);
                 let reader = reader.to_owned();
-                tokio::task::spawn_blocking(move || {
+                lock.run_blocking(move || {
                     driver.run_ephemeral(&reader, req);
                 })
                 .await
@@ -274,5 +289,135 @@ impl<D: CardDriver> CardExecutor<D> {
             },
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Arc, Barrier,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
+
+    use super::*;
+
+    struct TestRequest {
+        reply: WorkerReply<usize>,
+    }
+
+    impl WorkerRequest<crate::Error> for TestRequest {
+        fn fail(self, err: crate::Error) {
+            let _ = self.reply.send(Err(err));
+        }
+    }
+
+    struct ConcurrencyDriver {
+        active: AtomicUsize,
+        max_active: AtomicUsize,
+        completed: AtomicUsize,
+        delay: Duration,
+        barrier: Option<Arc<Barrier>>,
+    }
+
+    impl CardDriver for ConcurrencyDriver {
+        type Request = TestRequest;
+
+        const LABEL: &'static str = "Test";
+        const WORKER_THREAD_NAME: &'static str = "test-worker";
+
+        fn list_readers(&self) -> Result<Vec<String>, crate::Error> {
+            Ok(vec!["reader-a".to_owned(), "reader-b".to_owned()])
+        }
+
+        fn is_skippable_error(&self, _err: &crate::Error) -> bool {
+            false
+        }
+
+        fn run_ephemeral(&self, _reader: &str, req: Self::Request) {
+            let current = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_active.fetch_max(current, Ordering::SeqCst);
+            if let Some(barrier) = &self.barrier {
+                barrier.wait();
+            }
+            if !self.delay.is_zero() {
+                std::thread::sleep(self.delay);
+            }
+            let seq = self.completed.fetch_add(1, Ordering::SeqCst) + 1;
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            let _ = req.reply.send(Ok(seq));
+        }
+
+        fn run_persistent_transaction(
+            &self,
+            _reader: &str,
+            _pending: &mut Option<Self::Request>,
+            _rx: &mpsc::Receiver<WorkerMessage<Self::Request>>,
+        ) -> Result<TransactionExit, crate::Error> {
+            unreachable!("not used in ephemeral concurrency tests")
+        }
+    }
+
+    #[tokio::test]
+    async fn ephemeral_serializes_concurrent_requests_on_same_reader() {
+        let executor = CardExecutor::new(
+            CardFilter::default(),
+            ConcurrencyDriver {
+                active: AtomicUsize::new(0),
+                max_active: AtomicUsize::new(0),
+                completed: AtomicUsize::new(0),
+                delay: Duration::from_millis(15),
+                barrier: None,
+            },
+            ConnectionMode::Ephemeral,
+        );
+
+        let mut handles = Vec::new();
+        for _ in 0..6 {
+            let exec = executor.clone();
+            handles.push(tokio::spawn(async move {
+                exec.execute_on_reader("reader-a", |reply| TestRequest { reply })
+                    .await
+            }));
+        }
+
+        let mut results = Vec::new();
+        for handle in handles {
+            results.push(handle.await.unwrap().unwrap());
+        }
+        results.sort_unstable();
+
+        assert_eq!(results, vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(
+            executor.driver().max_active.load(Ordering::SeqCst),
+            1,
+            "ephemeral requests on the same reader must not overlap"
+        );
+    }
+
+    #[tokio::test]
+    async fn ephemeral_allows_parallel_requests_on_different_readers() {
+        let executor = CardExecutor::new(
+            CardFilter::default(),
+            ConcurrencyDriver {
+                active: AtomicUsize::new(0),
+                max_active: AtomicUsize::new(0),
+                completed: AtomicUsize::new(0),
+                delay: Duration::ZERO,
+                barrier: Some(Arc::new(Barrier::new(2))),
+            },
+            ConnectionMode::Ephemeral,
+        );
+
+        let exec_a = executor.clone();
+        let exec_b = executor.clone();
+        let (res_a, res_b) = tokio::join!(
+            exec_a.execute_on_reader("reader-a", |reply| TestRequest { reply }),
+            exec_b.execute_on_reader("reader-b", |reply| TestRequest { reply }),
+        );
+
+        res_a.unwrap();
+        res_b.unwrap();
+        assert_eq!(executor.driver().max_active.load(Ordering::SeqCst), 2);
     }
 }
