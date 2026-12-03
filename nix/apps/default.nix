@@ -182,6 +182,9 @@ let
         def run_user(cmd: str) -> str:
             return host.succeed(f"bash -il -c {shlex.quote(cmd)}")
 
+        def run_user_fail(cmd: str) -> str:
+            return host.fail(f"bash -il -c {shlex.quote(cmd)}")
+
         def wait_for_sshd(timeout: float = 30.0) -> None:
             print("host: waiting for sshd on 127.0.0.1:22", flush=True)
             deadline = time.monotonic() + timeout

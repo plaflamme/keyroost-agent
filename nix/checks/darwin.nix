@@ -21,6 +21,7 @@ let
       sftcrdConfig = hostCfg.services.sftcrd.config or null;
       usesOpenssh = hostCfg.services.openssh.enable or false;
       agentConfig = hostCfg.home-manager.users.testuser.services.smith-agent or null;
+      gpgConfig = hostCfg.home-manager.users.testuser.programs.gpg or null;
     in
     {
       inherit name;
@@ -59,7 +60,12 @@ let
               home-manager.users.runner = {
                 imports = [ smithAgentModule ];
                 home.stateVersion = "24.11";
-                programs.bash.enable = true;
+                programs = {
+                  bash.enable = true;
+                }
+                // lib.optionalAttrs (gpgConfig != null) {
+                  gpg = gpgConfig;
+                };
                 services.smith-agent =
                   agentConfig
                   // {
