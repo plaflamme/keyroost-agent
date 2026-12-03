@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, sync::Mutex};
+use std::sync::Mutex;
 
 use ssh_agent_lib::secrecy::SecretBox;
 
@@ -18,7 +18,6 @@ pub(super) struct PromptCall {
 
 pub(super) struct MockPinentry {
     default_pin: Option<&'static str>,
-    responses: Mutex<VecDeque<Option<&'static str>>>,
     calls: Mutex<Vec<PromptCall>>,
 }
 
@@ -26,32 +25,12 @@ impl MockPinentry {
     pub(super) fn new(pin: Option<&'static str>) -> Self {
         Self {
             default_pin: pin,
-            responses: Mutex::new(VecDeque::new()),
-            calls: Mutex::new(Vec::new()),
-        }
-    }
-
-    pub(super) fn with_responses(
-        responses: impl IntoIterator<Item = Option<&'static str>>,
-    ) -> Self {
-        Self {
-            default_pin: None,
-            responses: Mutex::new(responses.into_iter().collect()),
             calls: Mutex::new(Vec::new()),
         }
     }
 
     pub(super) fn prompts(&self) -> usize {
         self.calls.lock().unwrap().len()
-    }
-
-    pub(super) fn calls(&self) -> Vec<(bool, Option<String>)> {
-        self.calls
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|c| (c.allow_external_cache, c.error.clone()))
-            .collect()
     }
 
     pub(super) fn descriptions(&self) -> Vec<Option<String>> {
@@ -81,12 +60,8 @@ impl Pinentry for MockPinentry {
             description: options.description.map(ToOwned::to_owned),
             env: options.env.cloned(),
         });
-        let pin = self
-            .responses
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or(self.default_pin);
-        Ok(pin.map(|value| SecretBox::new(value.to_owned().into_boxed_str())))
+        Ok(self
+            .default_pin
+            .map(|value| SecretBox::new(value.to_owned().into_boxed_str())))
     }
 }

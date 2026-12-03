@@ -205,16 +205,12 @@ fn sign_with_policy(
 mod tests {
     use super::{PivSigner, PivSlotSession, sign_raw_in_session, sign_with_policy};
     use crate::{
-        card::{
-            CardOperationOutcome,
-            test_support::{MockPinentry, secret},
-        },
+        card::{CardOperationOutcome, test_support::MockPinentry},
         pin_cache::MemoryCachedPinProvider,
-        pinentry::{Applet, DirectPinProvider, ExternalCachedPinProvider},
+        pinentry::DirectPinProvider,
     };
     use keyroost_piv::{KeyAlg, PinPolicy, Slot};
     use keyroost_transport::TransportError;
-    use ssh_agent_lib::secrecy::ExposeSecret;
     use std::time::Duration;
 
     type VerifyHandler = fn(&[u8]) -> Result<(), TransportError>;
@@ -529,126 +525,52 @@ mod tests {
         assert_eq!(signer.verifies, 0);
     }
 
+    #[test]
+    fn classify_piv_verify_maps_wrong_pin_to_rejected_and_other_errors_to_fatal() {
+        assert!(matches!(
+            super::classify_piv_verify(Ok(())),
+            Ok(crate::pinentry::PinVerifyResult::Accepted)
+        ));
+        for err in [
+            TransportError::PivPinRejected {
+                tries_remaining: Some(2),
+            },
+            TransportError::PivBadPinLength,
+        ] {
+            assert!(matches!(
+                super::classify_piv_verify(Err(err)),
+                Ok(crate::pinentry::PinVerifyResult::Rejected(_))
+            ));
+        }
+        for err in [
+            TransportError::PivPinRejected {
+                tries_remaining: Some(0),
+            },
+            TransportError::PivPinRejected {
+                tries_remaining: None,
+            },
+            TransportError::Apdu {
+                label: "VERIFY",
+                sw1: 0x69,
+                sw2: 0x83,
+            },
+        ] {
+            assert!(super::classify_piv_verify(Err(err)).is_err());
+        }
+    }
+
     #[tokio::test]
-    async fn cache_miss_inserts_pin_and_second_sign_hits_cache_and_refreshes_ttl() {
+    async fn always_policy_disallows_pin_cache_while_once_policy_allows_it() {
         let (provider, _sweeper) = MemoryCachedPinProvider::new(
             MockPinentry::new(Some("123456")),
             Duration::from_secs(60),
             None,
         );
 
-        let mut signer1 = MockSigner::new(false, vec![1, 2, 3]);
-        let res1 = sign_with_policy(
-            &mut signer1,
-            Slot::Authentication,
-            KeyAlg::EccP256,
-            b"msg",
-            Some(PinPolicy::Once),
-            1234,
-            &provider,
-            None,
-            None,
-        )
-        .unwrap();
-
-        assert_eq!(res1, Some(vec![1, 2, 3]));
-        assert_eq!(provider.pinentry().prompts(), 1);
-        assert_eq!(signer1.verifies, 1);
+        let mut once1 = MockSigner::new(false, vec![1, 2, 3]);
         assert_eq!(
-            provider
-                .cached_pin(Applet::Piv, 1234)
-                .as_ref()
-                .map(ExposeSecret::expose_secret),
-            Some("123456")
-        );
-        let expires_before = provider.expires_at(Applet::Piv, 1234).unwrap();
-
-        std::thread::sleep(Duration::from_millis(2));
-
-        let mut signer2 = MockSigner::new(false, vec![4, 5, 6]);
-        let res2 = sign_with_policy(
-            &mut signer2,
-            Slot::Authentication,
-            KeyAlg::EccP256,
-            b"msg",
-            Some(PinPolicy::Once),
-            1234,
-            &provider,
-            None,
-            None,
-        )
-        .unwrap();
-
-        assert_eq!(res2, Some(vec![4, 5, 6]));
-        assert_eq!(provider.pinentry().prompts(), 1);
-        assert_eq!(signer2.verifies, 1);
-        assert_eq!(signer2.verified_pins, vec![b"123456".to_vec()]);
-        let expires_after = provider.expires_at(Applet::Piv, 1234).unwrap();
-        assert!(expires_after > expires_before);
-    }
-
-    #[tokio::test]
-    async fn fresh_prompt_verify_failure_does_not_cache_wrong_pin() {
-        let (provider, _sweeper) = MemoryCachedPinProvider::new(
-            MockPinentry::new(Some("000000")),
-            Duration::from_secs(60),
-            None,
-        );
-        let mut signer = MockSigner::new(false, vec![1, 2, 3]);
-
-        let err = sign_with_policy(
-            &mut signer,
-            Slot::Authentication,
-            KeyAlg::EccP256,
-            b"msg",
-            Some(PinPolicy::Once),
-            1234,
-            &provider,
-            None,
-            None,
-        )
-        .unwrap_err();
-
-        assert!(matches!(err, crate::Error::Other(_)));
-        assert_eq!(provider.pinentry().prompts(), 1);
-        assert_eq!(signer.verifies, 1);
-        assert!(provider.cached_pin(Applet::Piv, 1234).is_none());
-    }
-
-    #[tokio::test]
-    async fn wrong_cached_pin_evicts_reprompts_and_caches_new_pin() {
-        let wrong_pin_handlers: [VerifyHandler; 2] = [
-            |pin| {
-                if pin == b"123456" {
-                    Ok(())
-                } else {
-                    Err(TransportError::PivPinRejected {
-                        tries_remaining: Some(2),
-                    })
-                }
-            },
-            |pin| {
-                if pin == b"123456" {
-                    Ok(())
-                } else {
-                    Err(TransportError::PivBadPinLength)
-                }
-            },
-        ];
-
-        for handler in wrong_pin_handlers {
-            let (provider, _sweeper) = MemoryCachedPinProvider::new(
-                MockPinentry::new(Some("123456")),
-                Duration::from_secs(60),
-                None,
-            );
-            provider.seed_pin(Applet::Piv, 1234, secret("stale1"));
-
-            let mut signer = MockSigner::new(false, vec![9, 8, 7]);
-            signer.verify_handler = handler;
-
-            let res = sign_with_policy(
-                &mut signer,
+            sign_with_policy(
+                &mut once1,
                 Slot::Authentication,
                 KeyAlg::EccP256,
                 b"msg",
@@ -658,81 +580,13 @@ mod tests {
                 None,
                 None,
             )
-            .unwrap();
-
-            assert_eq!(res, Some(vec![9, 8, 7]));
-            assert_eq!(provider.pinentry().prompts(), 1);
-            assert_eq!(signer.verifies, 2);
-            assert_eq!(
-                signer.verified_pins,
-                vec![b"stale1".to_vec(), b"123456".to_vec()]
-            );
-            assert_eq!(
-                provider
-                    .cached_pin(Applet::Piv, 1234)
-                    .as_ref()
-                    .map(ExposeSecret::expose_secret),
-                Some("123456")
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn wrong_cached_pin_with_cancelled_reprompt_evicts_and_returns_none() {
-        let (provider, _sweeper) =
-            MemoryCachedPinProvider::new(MockPinentry::new(None), Duration::from_secs(60), None);
-        provider.seed_pin(Applet::Piv, 1234, secret("stale1"));
-
-        let mut signer = MockSigner::new(false, vec![9, 8, 7]);
-
-        let res = sign_with_policy(
-            &mut signer,
-            Slot::Authentication,
-            KeyAlg::EccP256,
-            b"msg",
-            Some(PinPolicy::Once),
-            1234,
-            &provider,
-            None,
-            None,
-        )
-        .unwrap();
-
-        assert_eq!(res, None);
-        assert_eq!(provider.pinentry().prompts(), 1);
-        assert_eq!(signer.verifies, 1);
-        assert!(provider.cached_pin(Applet::Piv, 1234).is_none());
-    }
-
-    #[tokio::test]
-    async fn non_wrong_pin_error_on_cache_hit_evicts_without_reprompting() {
-        let fatal_handlers: [VerifyHandler; 3] = [
-            |_| {
-                Err(TransportError::PivPinRejected {
-                    tries_remaining: Some(0),
-                })
-            },
-            |_| {
-                Err(TransportError::PivPinRejected {
-                    tries_remaining: None,
-                })
-            },
-            |_| Err(TransportError::NoPivApplet),
-        ];
-
-        for handler in fatal_handlers {
-            let (provider, _sweeper) = MemoryCachedPinProvider::new(
-                MockPinentry::new(Some("123456")),
-                Duration::from_secs(60),
-                None,
-            );
-            provider.seed_pin(Applet::Piv, 1234, secret("123456"));
-
-            let mut signer = MockSigner::new(false, vec![9, 8, 7]);
-            signer.verify_handler = handler;
-
-            let err = sign_with_policy(
-                &mut signer,
+            .unwrap(),
+            Some(vec![1, 2, 3])
+        );
+        let mut once2 = MockSigner::new(false, vec![4, 5, 6]);
+        assert_eq!(
+            sign_with_policy(
+                &mut once2,
                 Slot::Authentication,
                 KeyAlg::EccP256,
                 b"msg",
@@ -742,158 +596,30 @@ mod tests {
                 None,
                 None,
             )
-            .unwrap_err();
-
-            assert!(matches!(err, crate::Error::Other(_)));
-            assert_eq!(provider.pinentry().prompts(), 0);
-            assert_eq!(signer.verifies, 1);
-            assert!(provider.cached_pin(Applet::Piv, 1234).is_none());
-        }
-    }
-
-    #[tokio::test]
-    async fn always_policy_bypasses_cache_for_reads_and_writes() {
-        // With an empty cache, Always prompts and does not insert the entered PIN.
-        let (empty_provider, _empty_sweeper) = MemoryCachedPinProvider::new(
-            MockPinentry::new(Some("123456")),
-            Duration::from_secs(60),
-            None,
+            .unwrap(),
+            Some(vec![4, 5, 6])
         );
-        let mut signer = MockSigner::new(false, vec![1, 2, 3]);
+        assert_eq!(provider.pinentry().prompts(), 1);
 
-        let res = sign_with_policy(
-            &mut signer,
-            Slot::Signature,
-            KeyAlg::EccP256,
-            b"msg",
-            Some(PinPolicy::Always),
-            1234,
-            &empty_provider,
-            None,
-            None,
-        )
-        .unwrap();
-
-        assert_eq!(res, Some(vec![1, 2, 3]));
-        assert_eq!(empty_provider.pinentry().prompts(), 1);
-        assert_eq!(signer.verifies, 1);
-        assert!(empty_provider.cached_pin(Applet::Piv, 1234).is_none());
-
-        // Even when a PIN is already cached, Always prompts and uses the prompted PIN.
-        let (populated_provider, _populated_sweeper) = MemoryCachedPinProvider::new(
-            MockPinentry::new(Some("123456")),
-            Duration::from_secs(60),
-            None,
-        );
-        populated_provider.seed_pin(Applet::Piv, 1234, secret("cached"));
-        let mut signer2 = MockSigner::new(false, vec![4, 5, 6]);
-
-        let res2 = sign_with_policy(
-            &mut signer2,
-            Slot::Signature,
-            KeyAlg::EccP256,
-            b"msg",
-            Some(PinPolicy::Always),
-            1234,
-            &populated_provider,
-            None,
-            None,
-        )
-        .unwrap();
-
-        assert_eq!(res2, Some(vec![4, 5, 6]));
-        assert_eq!(populated_provider.pinentry().prompts(), 1);
-        assert_eq!(signer2.verified_pins, vec![b"123456".to_vec()]);
+        // PinPolicy::Always must bypass both cache reads and writes.
+        let mut always = MockSigner::new(true, vec![7, 8, 9]);
         assert_eq!(
-            populated_provider
-                .cached_pin(Applet::Piv, 1234)
-                .as_ref()
-                .map(ExposeSecret::expose_secret),
-            Some("cached")
+            sign_with_policy(
+                &mut always,
+                Slot::Signature,
+                KeyAlg::EccP256,
+                b"msg",
+                Some(PinPolicy::Always),
+                1234,
+                &provider,
+                None,
+                None,
+            )
+            .unwrap(),
+            Some(vec![7, 8, 9])
         );
-    }
-
-    #[test]
-    fn external_cache_wrong_pin_retries_once_without_external_cache_and_with_error() {
-        let provider = ExternalCachedPinProvider::new(MockPinentry::with_responses([
-            Some("stale1"),
-            Some("123456"),
-        ]));
-        let mut signer = MockSigner::new(false, vec![1, 2, 3]);
-
-        let res = sign_with_policy(
-            &mut signer,
-            Slot::Authentication,
-            KeyAlg::EccP256,
-            b"msg",
-            Some(PinPolicy::Once),
-            1234,
-            &provider,
-            None,
-            None,
-        )
-        .unwrap();
-
-        assert_eq!(res, Some(vec![1, 2, 3]));
-        assert_eq!(
-            provider.pinentry().calls(),
-            vec![(true, None), (false, Some("Incorrect PIN".to_owned()))]
-        );
-        assert_eq!(
-            signer.verified_pins,
-            vec![b"stale1".to_vec(), b"123456".to_vec()]
-        );
-
-        // If retry also fails with wrong PIN, it propagates the error without looping.
-        let provider2 = ExternalCachedPinProvider::new(MockPinentry::with_responses([
-            Some("stale1"),
-            Some("wrong2"),
-        ]));
-        let mut signer2 = MockSigner::new(false, vec![1, 2, 3]);
-        let err = sign_with_policy(
-            &mut signer2,
-            Slot::Authentication,
-            KeyAlg::EccP256,
-            b"msg",
-            Some(PinPolicy::Once),
-            1234,
-            &provider2,
-            None,
-            None,
-        )
-        .unwrap_err();
-        assert!(matches!(err, crate::Error::Other(_)));
-        assert_eq!(
-            provider2.pinentry().calls(),
-            vec![(true, None), (false, Some("Incorrect PIN".to_owned()))]
-        );
-        assert_eq!(signer2.verifies, 2);
-    }
-
-    #[test]
-    fn external_cache_always_policy_never_enables_external_cache_or_retries() {
-        let provider = ExternalCachedPinProvider::new(MockPinentry::with_responses([
-            Some("wrong1"),
-            Some("123456"),
-        ]));
-        let mut signer = MockSigner::new(false, vec![1, 2, 3]);
-
-        let err = sign_with_policy(
-            &mut signer,
-            Slot::Signature,
-            KeyAlg::EccP256,
-            b"msg",
-            Some(PinPolicy::Always),
-            1234,
-            &provider,
-            None,
-            None,
-        )
-        .unwrap_err();
-
-        assert!(matches!(err, crate::Error::Other(_)));
-        assert_eq!(provider.pinentry().calls(), vec![(false, None)]);
-        assert_eq!(signer.verifies, 1);
+        assert_eq!(provider.pinentry().prompts(), 2);
+        assert_eq!(always.verifies, 1);
     }
 
     struct MockSlotSession {

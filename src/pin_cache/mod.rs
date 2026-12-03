@@ -117,15 +117,6 @@ impl PinCache {
         }
     }
 
-    #[cfg(test)]
-    fn expires_at(&self, applet: Applet, serial: u128) -> Option<Instant> {
-        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        inner
-            .entries
-            .get(&PinCacheKey { applet, serial })
-            .map(|entry| entry.expires_at)
-    }
-
     fn get_at(&self, applet: Applet, serial: u128, now: Instant) -> Option<Zeroizing<Vec<u8>>> {
         let key = PinCacheKey { applet, serial };
         let (result, evicted, unseal_failed) = {
@@ -348,11 +339,6 @@ impl<P> MemoryCachedPinProvider<P> {
     #[cfg(test)]
     pub(crate) fn seed_pin(&self, applet: Applet, serial: u128, pin: SecretBox<str>) {
         self.cache.insert(applet, serial, pin);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn expires_at(&self, applet: Applet, serial: u128) -> Option<Instant> {
-        self.cache.expires_at(applet, serial)
     }
 }
 

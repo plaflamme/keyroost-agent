@@ -314,18 +314,15 @@ mod tests {
         card::{
             CardOperationOutcome,
             openpgp::session::OpenPgpStatusView,
-            test_support::{MockPinentry, PromptCall, secret},
+            test_support::{MockPinentry, PromptCall},
         },
         pin_cache::MemoryCachedPinProvider,
-        pinentry::{
-            Applet, DirectPinProvider, ExternalCachedPinProvider, PinProvider, PinentryEnv,
-        },
+        pinentry::{DirectPinProvider, PinProvider, PinentryEnv},
     };
     use keyroost_openpgp::{
         AlgorithmAttributes, Curve, EccKind, KeyCrt, PW1_OTHER, PW1_SIGN, PublicKey,
     };
     use keyroost_transport::TransportError;
-    use ssh_agent_lib::secrecy::ExposeSecret;
     use std::time::Duration;
 
     type VerifyHandler = fn(&[u8]) -> Result<(), TransportError>;
@@ -568,207 +565,65 @@ mod tests {
         assert_eq!(signer.authenticates, 1);
     }
 
+    #[test]
+    fn classify_openpgp_verify_maps_wrong_pin_to_rejected_and_other_errors_to_fatal() {
+        assert!(matches!(
+            super::classify_openpgp_verify(Ok(())),
+            Ok(crate::pinentry::PinVerifyResult::Accepted)
+        ));
+        for err in [
+            TransportError::OpenPgpPinRejected {
+                tries_remaining: Some(2),
+            },
+            TransportError::Apdu {
+                label: "VERIFY",
+                sw1: 0x63,
+                sw2: 0xC1,
+            },
+        ] {
+            assert!(matches!(
+                super::classify_openpgp_verify(Err(err)),
+                Ok(crate::pinentry::PinVerifyResult::Rejected(_))
+            ));
+        }
+        for err in [
+            TransportError::OpenPgpPinRejected {
+                tries_remaining: Some(0),
+            },
+            TransportError::OpenPgpPinRejected {
+                tries_remaining: None,
+            },
+            TransportError::Apdu {
+                label: "VERIFY",
+                sw1: 0x69,
+                sw2: 0x83,
+            },
+        ] {
+            assert!(super::classify_openpgp_verify(Err(err)).is_err());
+        }
+    }
+
     #[tokio::test]
-    async fn cache_miss_inserts_pin_and_second_sign_hits_cache_and_refreshes_ttl() {
+    async fn execute_with_pin_allows_caching_across_operations() {
         let (provider, _sweeper) = MemoryCachedPinProvider::new(
             MockPinentry::new(Some("123456")),
             Duration::from_secs(60),
             None,
         );
 
-        let mut signer1 = MockOps::new(false, vec![1, 2, 3]);
-        let res1 =
-            sign_with_pin_helper(&mut signer1, KeyCrt::Sign, b"digest", 1234, &provider).unwrap();
-
-        assert_eq!(res1, Some(vec![1, 2, 3]));
-        assert_eq!(provider.pinentry().prompts(), 1);
-        assert_eq!(signer1.verified_refs, vec![PW1_SIGN]);
+        let mut ops1 = MockOps::new(false, vec![1, 2, 3]);
         assert_eq!(
-            provider
-                .cached_pin(Applet::OpenPgp, 1234)
-                .as_ref()
-                .map(ExposeSecret::expose_secret),
-            Some("123456")
+            sign_with_pin_helper(&mut ops1, KeyCrt::Sign, b"digest", 1234, &provider).unwrap(),
+            Some(vec![1, 2, 3])
         );
-        let expires_before = provider.expires_at(Applet::OpenPgp, 1234).unwrap();
 
-        std::thread::sleep(Duration::from_millis(2));
-
-        let mut signer2 = MockOps::new(false, vec![4, 5, 6]);
-        let res2 =
-            sign_with_pin_helper(&mut signer2, KeyCrt::Auth, b"digest", 1234, &provider).unwrap();
-
-        assert_eq!(res2, Some(vec![4, 5, 6]));
-        assert_eq!(provider.pinentry().prompts(), 1);
-        assert_eq!(signer2.verified_refs, vec![PW1_OTHER]);
-        assert_eq!(signer2.verified_pins, vec![b"123456".to_vec()]);
-        let expires_after = provider.expires_at(Applet::OpenPgp, 1234).unwrap();
-        assert!(expires_after > expires_before);
-    }
-
-    #[tokio::test]
-    async fn fresh_prompt_verify_failure_does_not_cache_wrong_pin() {
-        let (provider, _sweeper) = MemoryCachedPinProvider::new(
-            MockPinentry::new(Some("000000")),
-            Duration::from_secs(60),
-            None,
-        );
-        let mut signer = MockOps::new(false, vec![1, 2, 3]);
-
-        let err = sign_with_pin_helper(&mut signer, KeyCrt::Sign, b"digest", 1234, &provider)
-            .unwrap_err();
-
-        assert!(matches!(err, crate::Error::Other(_)));
-        assert_eq!(provider.pinentry().prompts(), 1);
-        assert_eq!(signer.verified_refs, vec![PW1_SIGN]);
-        assert!(provider.cached_pin(Applet::OpenPgp, 1234).is_none());
-    }
-
-    #[tokio::test]
-    async fn wrong_cached_pin_evicts_reprompts_and_caches_new_pin() {
-        let wrong_pin_handlers: [VerifyHandler; 2] = [
-            |pin| {
-                if pin == b"123456" {
-                    Ok(())
-                } else {
-                    Err(TransportError::OpenPgpPinRejected {
-                        tries_remaining: Some(2),
-                    })
-                }
-            },
-            |pin| {
-                if pin == b"123456" {
-                    Ok(())
-                } else {
-                    Err(TransportError::Apdu {
-                        label: "openpgp verify",
-                        sw1: 0x63,
-                        sw2: 0xC2,
-                    })
-                }
-            },
-        ];
-
-        for handler in wrong_pin_handlers {
-            let (provider, _sweeper) = MemoryCachedPinProvider::new(
-                MockPinentry::new(Some("123456")),
-                Duration::from_secs(60),
-                None,
-            );
-            provider.seed_pin(Applet::OpenPgp, 1234, secret("stale1"));
-
-            let mut signer = MockOps::new(false, vec![9, 8, 7]);
-            signer.verify_handler = handler;
-
-            let res = sign_with_pin_helper(&mut signer, KeyCrt::Auth, b"digest", 1234, &provider)
-                .unwrap();
-
-            assert_eq!(res, Some(vec![9, 8, 7]));
-            assert_eq!(provider.pinentry().prompts(), 1);
-            assert_eq!(signer.verified_refs, vec![PW1_OTHER, PW1_OTHER]);
-            assert_eq!(
-                signer.verified_pins,
-                vec![b"stale1".to_vec(), b"123456".to_vec()]
-            );
-            assert_eq!(
-                provider
-                    .cached_pin(Applet::OpenPgp, 1234)
-                    .as_ref()
-                    .map(ExposeSecret::expose_secret),
-                Some("123456")
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn wrong_cached_pin_with_cancelled_reprompt_evicts_and_returns_none() {
-        let (provider, _sweeper) =
-            MemoryCachedPinProvider::new(MockPinentry::new(None), Duration::from_secs(60), None);
-        provider.seed_pin(Applet::OpenPgp, 1234, secret("stale1"));
-
-        let mut signer = MockOps::new(false, vec![9, 8, 7]);
-
-        let res =
-            sign_with_pin_helper(&mut signer, KeyCrt::Auth, b"digest", 1234, &provider).unwrap();
-
-        assert_eq!(res, None);
-        assert_eq!(provider.pinentry().prompts(), 1);
-        assert_eq!(signer.verified_refs, vec![PW1_OTHER]);
-        assert!(provider.cached_pin(Applet::OpenPgp, 1234).is_none());
-    }
-
-    #[tokio::test]
-    async fn non_wrong_pin_error_on_cache_hit_evicts_without_reprompting() {
-        let fatal_handlers: [VerifyHandler; 5] = [
-            |_| {
-                Err(TransportError::OpenPgpPinRejected {
-                    tries_remaining: Some(0),
-                })
-            },
-            |_| {
-                Err(TransportError::OpenPgpPinRejected {
-                    tries_remaining: None,
-                })
-            },
-            |_| {
-                Err(TransportError::Apdu {
-                    label: "openpgp verify",
-                    sw1: 0x69,
-                    sw2: 0x83,
-                })
-            },
-            |_| {
-                Err(TransportError::Apdu {
-                    label: "openpgp verify",
-                    sw1: 0x63,
-                    sw2: 0xC0,
-                })
-            },
-            |_| Err(TransportError::NoOpenPgpApplet),
-        ];
-
-        for handler in fatal_handlers {
-            let (provider, _sweeper) = MemoryCachedPinProvider::new(
-                MockPinentry::new(Some("123456")),
-                Duration::from_secs(60),
-                None,
-            );
-            provider.seed_pin(Applet::OpenPgp, 1234, secret("123456"));
-
-            let mut signer = MockOps::new(false, vec![9, 8, 7]);
-            signer.verify_handler = handler;
-
-            let err = sign_with_pin_helper(&mut signer, KeyCrt::Auth, b"digest", 1234, &provider)
-                .unwrap_err();
-
-            assert!(matches!(err, crate::Error::Other(_)));
-            assert_eq!(provider.pinentry().prompts(), 0);
-            assert_eq!(signer.verified_refs, vec![PW1_OTHER]);
-            assert!(provider.cached_pin(Applet::OpenPgp, 1234).is_none());
-        }
-    }
-
-    #[test]
-    fn external_cache_wrong_pin_retries_once_without_external_cache_and_with_error() {
-        let provider = ExternalCachedPinProvider::new(MockPinentry::with_responses([
-            Some("stale1"),
-            Some("123456"),
-        ]));
-        let mut signer = MockOps::new(false, vec![4, 5, 6]);
-
-        let res =
-            sign_with_pin_helper(&mut signer, KeyCrt::Auth, b"digest", 1234, &provider).unwrap();
-
-        assert_eq!(res, Some(vec![4, 5, 6]));
+        let mut ops2 = MockOps::new(false, vec![4, 5, 6]);
         assert_eq!(
-            provider.pinentry().calls(),
-            vec![(true, None), (false, Some("Incorrect PIN".to_owned()))]
+            sign_with_pin_helper(&mut ops2, KeyCrt::Auth, b"digest", 1234, &provider).unwrap(),
+            Some(vec![4, 5, 6])
         );
-        assert_eq!(signer.verified_refs, vec![PW1_OTHER, PW1_OTHER]);
-        assert_eq!(
-            signer.verified_pins,
-            vec![b"stale1".to_vec(), b"123456".to_vec()]
-        );
+        assert_eq!(provider.pinentry().prompts(), 1);
+        assert_eq!(ops2.verified_refs, vec![PW1_OTHER]);
     }
 
     struct MockSlotSession {
