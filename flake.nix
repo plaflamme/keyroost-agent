@@ -125,17 +125,24 @@
           formatter = pkgs.nixfmt-tree;
 
           rust-project = {
-            crates = {
-              smith-agent = {
+            defaults = {
+              perCrate = {
                 crane = {
                   args = {
                     nativeBuildInputs = [ pkgs.pkg-config ];
                     buildInputs = [ pkgs.pcsclite ];
+                  };
+                };
+              };
+            };
+            crates = {
+              smith-agent = {
+                crane = {
+                  args = {
                     meta.mainProgram = "smithd";
                   };
                 };
               };
-
             };
           };
 

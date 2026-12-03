@@ -33,7 +33,7 @@ pub struct SshAgent {
 
 impl Clone for SshAgent {
     /// Clones shared agent state for a new client connection with a fresh,
-    /// unbound [`SessionBindings`] state.
+    /// unbound `SessionBindings` state.
     fn clone(&self) -> Self {
         Self {
             backends: Arc::clone(&self.backends),

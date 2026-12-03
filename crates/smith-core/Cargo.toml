@@ -10,13 +10,14 @@ test-support = []
 
 [dependencies]
 aes-gcm = { version = "0.10", features = ["zeroize"] }
-getrandom = "0.2"
+getrandom = { version = "0.2", features = ["std"] }
 keyroost-openpgp = { version = "0.14.0" }
 keyroost-piv = { version = "0.14.0" }
 keyroost-transport = { version = "0.14.0" }
 secrecy = "0.10"
 sha2 = "0.10"
 tokio = { version = "1", default-features = false, features = [
+    "macros",
     "net",
     "rt",
     "sync",

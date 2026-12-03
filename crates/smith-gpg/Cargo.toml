@@ -17,6 +17,7 @@ tokio = { version = "1", default-features = false, features = [
 tracing = "0.1"
 
 [dev-dependencies]
+smith-core = { path = "../smith-core", features = ["test-support"] }
 tokio = { version = "1", default-features = false, features = [
     "macros",
     "rt-multi-thread",
