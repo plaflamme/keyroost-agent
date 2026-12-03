@@ -96,16 +96,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1794401089,
-        "narHash": "sha256-8E0Z+hk2ohAgv4Ge3+aQMfhTuT7mHgj7N9Mtn1KERrU=",
+        "lastModified": 1796034257,
+        "narHash": "sha256-M9pyk33ovB3+zURWjW+zec9PMBMy/jpN/VDXEU/LL24=",
         "owner": "framefilter",
         "repo": "keyroost",
-        "rev": "911f70402a7d063bcc5f2195225da08208a4dce6",
+        "rev": "026bcc6653dae70727b171d7c21cb3c35da89a26",
         "type": "github"
       },
       "original": {
         "owner": "framefilter",
-        "ref": "v0.16.0",
+        "ref": "v0.17.0",
         "repo": "keyroost",
         "type": "github"
       }

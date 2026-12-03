@@ -18,7 +18,7 @@
       inputs.rust-overlay.follows = "rust-overlay";
     };
     keyroost = {
-      url = "github:framefilter/keyroost/v0.16.0";
+      url = "github:framefilter/keyroost/v0.17.0";
       inputs.flake-parts.follows = "flake-parts";
       inputs.nixpkgs.follows = "nixpkgs";
     };
