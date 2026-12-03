@@ -3,6 +3,8 @@ mod executor;
 mod openpgp;
 mod piv;
 mod pool;
+#[cfg(test)]
+mod test_support;
 mod worker;
 
 pub use discovery::CardFilter;

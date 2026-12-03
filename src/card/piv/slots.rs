@@ -80,3 +80,69 @@ pub fn parse_slot(s: &str) -> Result<Slot, String> {
         "invalid PIV slot '{s}': expected a slot hex ID (9a, 9c, 9d, 9e, 82-95) or name (authentication, signature, key-management, card-authentication, retired1-retired20)"
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::parse_slot;
+    use keyroost_piv::Slot;
+
+    #[test]
+    fn parse_slot_accepts_hex_and_named_identifiers() {
+        assert_eq!(parse_slot("9a"), Ok(Slot::Authentication));
+        assert_eq!(parse_slot("9A"), Ok(Slot::Authentication));
+        assert_eq!(parse_slot("0x9a"), Ok(Slot::Authentication));
+        assert_eq!(parse_slot(" 0X9C "), Ok(Slot::Signature));
+        assert_eq!(parse_slot("9d"), Ok(Slot::KeyManagement));
+        assert_eq!(parse_slot("9e"), Ok(Slot::CardAuthentication));
+        assert_eq!(parse_slot("82"), Ok(Slot::Retired(1)));
+        assert_eq!(parse_slot("0x82"), Ok(Slot::Retired(1)));
+        assert_eq!(parse_slot("95"), Ok(Slot::Retired(20)));
+        assert_eq!(parse_slot("0x95"), Ok(Slot::Retired(20)));
+
+        assert_eq!(parse_slot("authentication"), Ok(Slot::Authentication));
+        assert_eq!(parse_slot("auth"), Ok(Slot::Authentication));
+        assert_eq!(parse_slot("signature"), Ok(Slot::Signature));
+        assert_eq!(parse_slot("sig"), Ok(Slot::Signature));
+        assert_eq!(parse_slot("key-management"), Ok(Slot::KeyManagement));
+        assert_eq!(parse_slot("keymgmt"), Ok(Slot::KeyManagement));
+        assert_eq!(parse_slot("km"), Ok(Slot::KeyManagement));
+        assert_eq!(
+            parse_slot("card-authentication"),
+            Ok(Slot::CardAuthentication)
+        );
+        assert_eq!(parse_slot("card-auth"), Ok(Slot::CardAuthentication));
+
+        assert_eq!(parse_slot("retired1"), Ok(Slot::Retired(1)));
+        assert_eq!(parse_slot("retired-5"), Ok(Slot::Retired(5)));
+        assert_eq!(parse_slot("retired_10"), Ok(Slot::Retired(10)));
+        assert_eq!(parse_slot("retired20"), Ok(Slot::Retired(20)));
+        assert_eq!(parse_slot("r1"), Ok(Slot::Retired(1)));
+        assert_eq!(parse_slot("R20"), Ok(Slot::Retired(20)));
+    }
+
+    #[test]
+    fn parse_slot_rejects_invalid_identifiers() {
+        for invalid in [
+            "",
+            "   ",
+            "9b",
+            "81",
+            "96",
+            "0x9f",
+            "9a9c",
+            "retired",
+            "retired0",
+            "retired21",
+            "retired-0",
+            "retired-21",
+            "r0",
+            "r21",
+            "bogus",
+        ] {
+            assert!(
+                parse_slot(invalid).is_err(),
+                "expected '{invalid}' to fail parsing"
+            );
+        }
+    }
+}

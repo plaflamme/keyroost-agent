@@ -1,8 +1,6 @@
 mod ops;
 mod session;
 mod slots;
-#[cfg(test)]
-mod tests;
 
 use std::sync::{Arc, mpsc};
 
@@ -344,5 +342,557 @@ impl PivCard {
                 reply,
             })
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CardOperationOutcome, PivCard, default_slots,
+        ops::{PivSigner, PivSlotSession},
+    };
+    use crate::{
+        ConnectionMode,
+        card::test_support::{MockPinentry, secret},
+        pin_cache::MemoryCachedPinProvider,
+        pinentry::{Applet, DirectPinProvider, SystemPinentry},
+    };
+    use keyroost_piv::{KeyAlg, PinPolicy, Slot};
+    use keyroost_transport::TransportError;
+    use std::{
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    #[test]
+    fn piv_card_new_defaults_and_deduplicates_explicit_slots() {
+        let default_card = PivCard::new(
+            super::CardFilter::new(Some("reader".to_owned()), None),
+            None,
+            Arc::new(DirectPinProvider::new(SystemPinentry::default())),
+            ConnectionMode::Ephemeral,
+        );
+        assert_eq!(default_card.executor.driver().config.slots, default_slots());
+        assert!(
+            !default_card
+                .executor
+                .driver()
+                .config
+                .slots
+                .contains(&Slot::KeyManagement)
+        );
+        assert_eq!(default_card.executor.driver().config.slots.len(), 23);
+
+        let custom_card = PivCard::new(
+            super::CardFilter::new(Some("reader".to_owned()), None),
+            Some(vec![
+                Slot::Signature,
+                Slot::KeyManagement,
+                Slot::Signature,
+                Slot::Authentication,
+                Slot::KeyManagement,
+            ]),
+            Arc::new(DirectPinProvider::new(SystemPinentry::default())),
+            ConnectionMode::Ephemeral,
+        );
+        assert_eq!(
+            custom_card.executor.driver().config.slots,
+            vec![Slot::Signature, Slot::KeyManagement, Slot::Authentication]
+        );
+    }
+
+    fn test_ed25519_cert(pubkey_byte: u8) -> Vec<u8> {
+        let mut spki = vec![
+            0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+        ];
+        spki.extend_from_slice(&[pubkey_byte; 32]);
+        let subject = keyroost_piv::x509::SubjectName::parse("CN=Test").unwrap();
+        let tbs = keyroost_piv::x509::tbs_certificate(
+            &[0x01],
+            KeyAlg::Ed25519,
+            &subject,
+            1_700_000_000,
+            1_800_000_000,
+            &spki,
+            None,
+        )
+        .unwrap();
+        keyroost_piv::x509::assemble(&tbs, KeyAlg::Ed25519, &[0x42; 64]).unwrap()
+    }
+
+    #[derive(Clone)]
+    struct MockPivReaderEntry {
+        serial: u128,
+        cert_9a: Option<Vec<u8>>,
+        signature: Vec<u8>,
+        pin_policy: PinPolicy,
+        expected_pin: Option<&'static str>,
+        no_piv_applet: bool,
+    }
+
+    struct MockPivOpenerState {
+        readers: Vec<(String, MockPivReaderEntry)>,
+        open_counts: std::collections::HashMap<String, usize>,
+        sign_calls: Vec<(String, u128)>,
+        verify_calls: Vec<(String, u128)>,
+    }
+
+    struct MockPivOpener {
+        state: Arc<Mutex<MockPivOpenerState>>,
+    }
+
+    impl MockPivOpener {
+        fn new(readers: Vec<(String, MockPivReaderEntry)>) -> Self {
+            Self {
+                state: Arc::new(Mutex::new(MockPivOpenerState {
+                    readers,
+                    open_counts: std::collections::HashMap::new(),
+                    sign_calls: Vec::new(),
+                    verify_calls: Vec::new(),
+                })),
+            }
+        }
+
+        fn set_readers(&self, readers: Vec<(String, MockPivReaderEntry)>) {
+            self.state.lock().unwrap().readers = readers;
+        }
+
+        fn open_count(&self, reader: &str) -> usize {
+            *self
+                .state
+                .lock()
+                .unwrap()
+                .open_counts
+                .get(reader)
+                .unwrap_or(&0)
+        }
+
+        fn sign_calls(&self) -> Vec<(String, u128)> {
+            self.state.lock().unwrap().sign_calls.clone()
+        }
+
+        fn verify_calls(&self) -> Vec<(String, u128)> {
+            self.state.lock().unwrap().verify_calls.clone()
+        }
+    }
+
+    struct MockOpenPivSession {
+        reader: String,
+        entry: MockPivReaderEntry,
+        verified: bool,
+        state: Arc<Mutex<MockPivOpenerState>>,
+    }
+
+    impl PivSigner for MockOpenPivSession {
+        fn verify_pin(&mut self, pin: &[u8]) -> Result<(), TransportError> {
+            self.state
+                .lock()
+                .unwrap()
+                .verify_calls
+                .push((self.reader.clone(), self.entry.serial));
+            if let Some(expected) = self.entry.expected_pin
+                && pin != expected.as_bytes()
+            {
+                return Err(TransportError::PivPinRejected {
+                    tries_remaining: Some(2),
+                });
+            }
+            self.verified = true;
+            Ok(())
+        }
+
+        fn sign(
+            &mut self,
+            _slot: Slot,
+            _alg: KeyAlg,
+            _prepared: &[u8],
+        ) -> Result<Vec<u8>, TransportError> {
+            if self.entry.pin_policy == PinPolicy::Once && !self.verified {
+                return Err(TransportError::PivSecurityNotSatisfied);
+            }
+            self.state
+                .lock()
+                .unwrap()
+                .sign_calls
+                .push((self.reader.clone(), self.entry.serial));
+            Ok(self.entry.signature.clone())
+        }
+    }
+
+    impl PivSlotSession for MockOpenPivSession {
+        fn refresh(&mut self) -> Result<u128, crate::Error> {
+            Ok(self.entry.serial)
+        }
+
+        fn read_certificate(&mut self, slot: Slot) -> Result<Option<Vec<u8>>, TransportError> {
+            if slot == Slot::Authentication {
+                Ok(self.entry.cert_9a.clone())
+            } else {
+                Ok(None)
+            }
+        }
+
+        fn slot_policy(&mut self, _slot: Slot) -> Option<(PinPolicy, keyroost_piv::TouchPolicy)> {
+            Some((self.entry.pin_policy, keyroost_piv::TouchPolicy::Never))
+        }
+    }
+
+    impl super::PivSessionOpener for MockPivOpener {
+        fn list_readers(&self) -> Result<Vec<String>, crate::Error> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .readers
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect())
+        }
+
+        fn with_session_transaction(
+            &self,
+            reader: &str,
+            f: &mut dyn FnMut(
+                &mut dyn PivSlotSession,
+                u128,
+            ) -> Result<super::TransactionExit, crate::Error>,
+        ) -> Result<super::TransactionExit, crate::Error> {
+            let entry = {
+                let mut st = self.state.lock().unwrap();
+                *st.open_counts.entry(reader.to_owned()).or_insert(0) += 1;
+                st.readers
+                    .iter()
+                    .find(|(name, _)| name == reader)
+                    .map(|(_, entry)| entry.clone())
+            };
+            let Some(entry) = entry else {
+                return Err(crate::Error::MockTransport);
+            };
+            if entry.no_piv_applet {
+                return Err(TransportError::NoPivApplet.into());
+            }
+            let serial = entry.serial;
+            let mut session = MockOpenPivSession {
+                reader: reader.to_owned(),
+                entry,
+                verified: false,
+                state: Arc::clone(&self.state),
+            };
+            f(&mut session, serial)
+        }
+    }
+
+    fn mock_piv_entry(serial: u128, pubkey_byte: u8, sig_byte: u8) -> MockPivReaderEntry {
+        MockPivReaderEntry {
+            serial,
+            cert_9a: Some(test_ed25519_cert(pubkey_byte)),
+            signature: vec![sig_byte; 64],
+            pin_policy: PinPolicy::Once,
+            expected_pin: Some("123456"),
+            no_piv_applet: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn multi_card_list_keys_aggregates_across_matching_readers_and_skips_non_piv() {
+        let opener = Arc::new(MockPivOpener::new(vec![
+            (
+                "Yubico YubiKey CCID 00 00".to_owned(),
+                mock_piv_entry(1001, 0x11, 0xAA),
+            ),
+            (
+                "Other Reader 01 00".to_owned(),
+                mock_piv_entry(9999, 0x99, 0xFF),
+            ),
+            (
+                "Yubico YubiKey FIDO Only 02 00".to_owned(),
+                MockPivReaderEntry {
+                    no_piv_applet: true,
+                    ..mock_piv_entry(3003, 0x33, 0xCC)
+                },
+            ),
+            (
+                "Yubico YubiKey CCID 03 00".to_owned(),
+                mock_piv_entry(2002, 0x22, 0xBB),
+            ),
+        ]));
+
+        let card = PivCard::with_opener(
+            super::CardFilter::new(Some("yubikey".to_owned()), None),
+            Some(vec![Slot::Authentication]),
+            Arc::new(DirectPinProvider::new(MockPinentry::new(Some("123456")))),
+            ConnectionMode::Ephemeral,
+            Arc::clone(&opener) as Arc<dyn super::PivSessionOpener>,
+        );
+
+        let keys = card.list_keys().await.unwrap();
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0].serial, 1001);
+        assert_eq!(keys[1].serial, 2002);
+        assert_eq!(opener.open_count("Other Reader 01 00"), 0);
+    }
+
+    #[tokio::test]
+    async fn multi_card_sign_routes_by_expected_serial_and_recovers_from_reader_drift() {
+        let entry_a = mock_piv_entry(1001, 0x11, 0xAA);
+        let entry_b = mock_piv_entry(2002, 0x22, 0xBB);
+        let opener = Arc::new(MockPivOpener::new(vec![
+            ("Yubico YubiKey CCID 00 00".to_owned(), entry_a.clone()),
+            ("Yubico YubiKey CCID 01 00".to_owned(), entry_b.clone()),
+        ]));
+
+        let card = PivCard::with_opener(
+            super::CardFilter::default(),
+            Some(vec![Slot::Authentication]),
+            Arc::new(DirectPinProvider::new(MockPinentry::new(Some("123456")))),
+            ConnectionMode::Ephemeral,
+            Arc::clone(&opener) as Arc<dyn super::PivSessionOpener>,
+        );
+
+        // Initial scan caches 1001 -> 00 00 and 2002 -> 01 00.
+        let keys = card.list_keys().await.unwrap();
+        assert_eq!(keys.len(), 2);
+
+        // Sign targeting 2002 goes directly to 01 00.
+        let outcome = card
+            .sign_raw(
+                Slot::Authentication,
+                KeyAlg::Ed25519,
+                Some(2002),
+                b"msg1",
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome, CardOperationOutcome::Completed(vec![0xBB; 64]));
+        assert_eq!(
+            opener.sign_calls(),
+            vec![("Yubico YubiKey CCID 01 00".to_owned(), 2002)]
+        );
+
+        // Simulate reader index drift: card 2002 moves from 01 00 to 02 00.
+        opener.set_readers(vec![
+            ("Yubico YubiKey CCID 00 00".to_owned(), entry_a),
+            ("Yubico YubiKey CCID 02 00".to_owned(), entry_b),
+        ]);
+
+        let outcome = card
+            .sign_raw(
+                Slot::Authentication,
+                KeyAlg::Ed25519,
+                Some(2002),
+                b"msg2",
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome, CardOperationOutcome::Completed(vec![0xBB; 64]));
+        assert_eq!(
+            opener.sign_calls().last().unwrap(),
+            &("Yubico YubiKey CCID 02 00".to_owned(), 2002)
+        );
+        assert_eq!(
+            card.executor.serial_map().get(2002).as_deref(),
+            Some("Yubico YubiKey CCID 02 00")
+        );
+    }
+
+    #[tokio::test]
+    async fn multi_card_unplugged_expected_serial_returns_not_found_without_pin_prompt_or_leak() {
+        let entry_a = mock_piv_entry(1001, 0x11, 0xAA);
+        let entry_b = mock_piv_entry(2002, 0x22, 0xBB);
+        let opener = Arc::new(MockPivOpener::new(vec![
+            ("Yubico YubiKey CCID 00 00".to_owned(), entry_a.clone()),
+            ("Yubico YubiKey CCID 01 00".to_owned(), entry_b),
+        ]));
+
+        let (pin_provider, _sweeper) = MemoryCachedPinProvider::new(
+            MockPinentry::new(Some("123456")),
+            Duration::from_secs(60),
+            None,
+        );
+        let pin_provider = Arc::new(pin_provider);
+        // Seed Card B's PIN in cache so we can verify it is never tried against Card A.
+        pin_provider.seed_pin(Applet::Piv, 2002, secret("222222"));
+
+        let card = PivCard::with_opener(
+            super::CardFilter::default(),
+            Some(vec![Slot::Authentication]),
+            Arc::clone(&pin_provider) as Arc<dyn crate::pinentry::PinProvider>,
+            ConnectionMode::Ephemeral,
+            Arc::clone(&opener) as Arc<dyn super::PivSessionOpener>,
+        );
+
+        let _ = card.list_keys().await.unwrap();
+
+        // Card B is unplugged; Card A is now in reader 01 00 (slot swap).
+        opener.set_readers(vec![("Yubico YubiKey CCID 01 00".to_owned(), entry_a)]);
+
+        let outcome = card
+            .sign_raw(
+                Slot::Authentication,
+                KeyAlg::Ed25519,
+                Some(2002),
+                b"msg",
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome, CardOperationOutcome::NotFound);
+        assert_eq!(opener.verify_calls(), Vec::<(String, u128)>::new());
+        assert_eq!(opener.sign_calls(), Vec::<(String, u128)>::new());
+        assert_eq!(pin_provider.pinentry().prompts(), 0);
+    }
+
+    #[tokio::test]
+    async fn persistent_multi_card_reuses_per_reader_sessions_and_disconnect_clears_all() {
+        let opener = Arc::new(MockPivOpener::new(vec![
+            (
+                "Yubico YubiKey CCID 00 00".to_owned(),
+                mock_piv_entry(1001, 0x11, 0xAA),
+            ),
+            (
+                "Yubico YubiKey CCID 01 00".to_owned(),
+                mock_piv_entry(2002, 0x22, 0xBB),
+            ),
+        ]));
+
+        let card = PivCard::with_opener(
+            super::CardFilter::default(),
+            Some(vec![Slot::Authentication]),
+            Arc::new(DirectPinProvider::new(MockPinentry::new(Some("123456")))),
+            ConnectionMode::Persistent,
+            Arc::clone(&opener) as Arc<dyn super::PivSessionOpener>,
+        );
+
+        // First list_keys opens one persistent transaction per reader.
+        let keys = card.list_keys().await.unwrap();
+        assert_eq!(keys.len(), 2);
+        assert_eq!(opener.open_count("Yubico YubiKey CCID 00 00"), 1);
+        assert_eq!(opener.open_count("Yubico YubiKey CCID 01 00"), 1);
+
+        // Signing on both cards reuses their already-open persistent sessions without reopening.
+        let sig_a = card
+            .sign_raw(
+                Slot::Authentication,
+                KeyAlg::Ed25519,
+                Some(1001),
+                b"msg-a",
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let sig_b = card
+            .sign_raw(
+                Slot::Authentication,
+                KeyAlg::Ed25519,
+                Some(2002),
+                b"msg-b",
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(sig_a, CardOperationOutcome::Completed(vec![0xAA; 64]));
+        assert_eq!(sig_b, CardOperationOutcome::Completed(vec![0xBB; 64]));
+        assert_eq!(opener.open_count("Yubico YubiKey CCID 00 00"), 1);
+        assert_eq!(opener.open_count("Yubico YubiKey CCID 01 00"), 1);
+
+        // Disconnect tears down both persistent sessions and clears the serial map.
+        card.disconnect().await;
+        assert_eq!(card.executor.serial_map().get(1001), None);
+        assert_eq!(card.executor.serial_map().get(2002), None);
+
+        // Next list_keys opens fresh persistent transactions on both readers.
+        let _ = card.list_keys().await.unwrap();
+        assert_eq!(opener.open_count("Yubico YubiKey CCID 00 00"), 2);
+        assert_eq!(opener.open_count("Yubico YubiKey CCID 01 00"), 2);
+    }
+
+    #[tokio::test]
+    async fn pinned_serial_filters_keys_rejects_other_cards_and_follows_drift() {
+        let entry_a = mock_piv_entry(1001, 0x11, 0xAA);
+        let entry_b = mock_piv_entry(2002, 0x22, 0xBB);
+        let opener = Arc::new(MockPivOpener::new(vec![
+            ("Yubico YubiKey CCID 00 00".to_owned(), entry_a.clone()),
+            ("Yubico YubiKey CCID 01 00".to_owned(), entry_b.clone()),
+        ]));
+
+        let pin_provider = Arc::new(DirectPinProvider::new(MockPinentry::new(Some("123456"))));
+        let card = PivCard::with_opener(
+            super::CardFilter::new(None, Some(2002)),
+            Some(vec![Slot::Authentication]),
+            Arc::clone(&pin_provider) as Arc<dyn crate::pinentry::PinProvider>,
+            ConnectionMode::Ephemeral,
+            Arc::clone(&opener) as Arc<dyn super::PivSessionOpener>,
+        );
+
+        // Only keys from pinned serial 2002 are exposed.
+        let keys = card.list_keys().await.unwrap();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].serial, 2002);
+
+        // Explicitly targeting non-pinned serial 1001 returns NotFound without touching pinentry.
+        let mismatch = card
+            .sign_raw(
+                Slot::Authentication,
+                KeyAlg::Ed25519,
+                Some(1001),
+                b"msg",
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(mismatch, CardOperationOutcome::NotFound);
+        assert_eq!(pin_provider.pinentry().prompts(), 0);
+        assert_eq!(opener.verify_calls(), Vec::<(String, u128)>::new());
+
+        // Moving pinned card 2002 to reader 02 00 still works (even with expected_serial = None).
+        opener.set_readers(vec![
+            ("Yubico YubiKey CCID 00 00".to_owned(), entry_a.clone()),
+            ("Yubico YubiKey CCID 02 00".to_owned(), entry_b),
+        ]);
+        let signed = card
+            .sign_raw(
+                Slot::Authentication,
+                KeyAlg::Ed25519,
+                None,
+                b"msg",
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(signed, CardOperationOutcome::Completed(vec![0xBB; 64]));
+        assert_eq!(
+            opener.sign_calls(),
+            vec![("Yubico YubiKey CCID 02 00".to_owned(), 2002)]
+        );
+
+        // Unplugging pinned card 2002 leaves only 1001: list_keys is empty and sign_raw(None)
+        // returns NotFound without prompting or verifying PIN on 1001.
+        opener.set_readers(vec![("Yubico YubiKey CCID 00 00".to_owned(), entry_a)]);
+        let prompts_before = pin_provider.pinentry().prompts();
+        let verifies_before = opener.verify_calls().len();
+        assert!(card.list_keys().await.unwrap().is_empty());
+        let missing = card
+            .sign_raw(
+                Slot::Authentication,
+                KeyAlg::Ed25519,
+                None,
+                b"msg2",
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing, CardOperationOutcome::NotFound);
+        assert_eq!(pin_provider.pinentry().prompts(), prompts_before);
+        assert_eq!(opener.verify_calls().len(), verifies_before);
     }
 }

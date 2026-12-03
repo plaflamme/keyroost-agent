@@ -10,7 +10,7 @@ use crate::card::{
     worker::TransactionExit,
 };
 
-pub(super) fn parse_yubikey_serial_str(serial: &str) -> Option<u128> {
+fn parse_yubikey_serial_str(serial: &str) -> Option<u128> {
     let parsed = serial.trim().parse::<u128>().ok()?;
     (parsed != 0).then_some(parsed)
 }
@@ -206,4 +206,85 @@ fn with_piv_transaction<R>(
             .unwrap_or_else(std::sync::PoisonError::into_inner) = PivSessionState::default();
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_yubikey_serial_str, resolve_piv_serial};
+    use keyroost_piv::fingerprint::AppletFingerprint;
+    use keyroost_transport::PivStatus;
+
+    #[test]
+    fn parse_yubikey_serial_str_parses_non_zero_and_rejects_invalid() {
+        assert_eq!(parse_yubikey_serial_str("12345678"), Some(12_345_678));
+        assert_eq!(parse_yubikey_serial_str(" 42 \n"), Some(42));
+        assert_eq!(parse_yubikey_serial_str("0"), None);
+        assert_eq!(parse_yubikey_serial_str(""), None);
+        assert_eq!(parse_yubikey_serial_str("not-a-number"), None);
+    }
+
+    #[test]
+    fn resolve_piv_serial_prefers_status_serial_over_otp_fallback() {
+        let mut status = PivStatus::default();
+        status.applet_fingerprint = AppletFingerprint::YubiKey;
+        status.serial = Some(0xDEAD_BEEF);
+
+        assert_eq!(
+            resolve_piv_serial(&status, Some(99_999)).unwrap(),
+            0xDEAD_BEEF
+        );
+    }
+
+    #[test]
+    fn resolve_piv_serial_uses_otp_fallback_for_yubikey() {
+        let mut status = PivStatus::default();
+        status.applet_fingerprint = AppletFingerprint::YubiKey;
+
+        assert_eq!(
+            resolve_piv_serial(&status, Some(16_909_060)).unwrap(),
+            16_909_060
+        );
+    }
+
+    #[test]
+    fn resolve_piv_serial_uses_otp_fallback_for_generic_yubikey4() {
+        let mut status = PivStatus::default();
+        status.applet_fingerprint = AppletFingerprint::Generic;
+        status.version = Some(vec![4, 3, 7]);
+
+        assert_eq!(
+            resolve_piv_serial(&status, Some(16_909_060)).unwrap(),
+            16_909_060
+        );
+    }
+
+    #[test]
+    fn resolve_piv_serial_rejects_otp_fallback_for_non_yubikey() {
+        let mut status = PivStatus::default();
+        status.applet_fingerprint = AppletFingerprint::Token2;
+        let err = resolve_piv_serial(&status, Some(16_909_060)).unwrap_err();
+        assert!(
+            err.to_string().contains("did not report a serial number"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn resolve_piv_serial_errors_when_no_serial_even_with_chuid() {
+        let mut status = PivStatus::default();
+        status.applet_fingerprint = AppletFingerprint::YubiKey;
+        status.chuid = Some(keyroost_piv::Chuid {
+            fasc_n: vec![0x99; 25],
+            guid: vec![0x11; 16],
+            expiration: Vec::new(),
+            signature: Vec::new(),
+            lrc: Vec::new(),
+        });
+
+        let err = super::resolve_piv_serial(&status, None).unwrap_err();
+        assert!(
+            err.to_string().contains("did not report a serial number"),
+            "unexpected error: {err}"
+        );
+    }
 }
