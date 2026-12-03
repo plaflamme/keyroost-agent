@@ -1,37 +1,42 @@
 lib:
 let
   suites = [
-    "piv"
-    "openpgp"
-    "dual"
+    "core"
     "gpg"
+    "ssh"
   ];
+
+  metaByName = {
+    e2e-core-card-swap.platforms = lib.platforms.linux;
+  };
+
+  collectTests =
+    prefix: dir:
+    lib.concatMap (
+      entry:
+      let
+        type = (builtins.readDir dir).${entry};
+        path = dir + "/${entry}";
+      in
+      if type == "directory" then
+        collectTests "${prefix}-${entry}" path
+      else if lib.hasSuffix ".nix" entry then
+        let
+          test = lib.removeSuffix ".nix" entry;
+          name = "${prefix}-${test}";
+        in
+        [
+          (
+            {
+              inherit name path;
+            }
+            // lib.optionalAttrs (metaByName ? ${name}) {
+              meta = metaByName.${name};
+            }
+          )
+        ]
+      else
+        [ ]
+    ) (builtins.attrNames (builtins.readDir dir));
 in
-lib.concatMap (
-  suite:
-  map (
-    file:
-    let
-      test = lib.strings.removeSuffix ".nix" file;
-    in
-    {
-      name = "e2e-${suite}-${test}";
-      path = ./. + "/${suite}/${file}";
-    }
-  ) (builtins.attrNames (builtins.readDir (./. + "/${suite}")))
-) suites
-++ [
-  {
-    name = "e2e-pin-cache";
-    path = ./pin-cache.nix;
-  }
-  {
-    name = "e2e-pinentry-cache";
-    path = ./pinentry-cache.nix;
-  }
-  {
-    name = "e2e-card-swap";
-    path = ./card-swap.nix;
-    meta.platforms = lib.platforms.linux;
-  }
-]
+lib.concatMap (suite: collectTests "e2e-${suite}" (./. + "/${suite}")) suites
