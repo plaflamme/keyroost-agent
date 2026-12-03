@@ -84,6 +84,11 @@ pub trait AgePivBackend: Send + Sync {
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
     ) -> BoxFuture<'_, Result<CardOperationOutcome<Zeroizing<Vec<u8>>>, smith_core::Error>>;
+
+    /// Tear down any cached card sessions when idle.
+    fn disconnect(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
 }
 
 impl AgePivBackend for PivCard {
@@ -122,6 +127,12 @@ impl AgePivBackend for PivCard {
                 prompt_env.as_ref(),
             )
             .await
+        })
+    }
+
+    fn disconnect(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.disconnect().await;
         })
     }
 }
