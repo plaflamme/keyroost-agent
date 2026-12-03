@@ -2097,6 +2097,7 @@ dependencies = [
  "libsystemd",
  "prctl",
  "raunch",
+ "smith-age",
  "smith-core",
  "smith-gpg",
  "smith-ssh",

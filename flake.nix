@@ -140,6 +140,19 @@
                 crane = {
                   args = {
                     meta.mainProgram = "smithd";
+                    postInstall = ''
+                      if [ -d "$out/bin" ]; then
+                        cp ${config.packages.age-plugin-smith-agent}/bin/age-plugin-smith-agent "$out/bin/"
+                      fi
+                    '';
+                  };
+                };
+              };
+              age-plugin-smith-agent = {
+                crane = {
+                  args = {
+                    nativeBuildInputs = pkgs.lib.mkForce [ ];
+                    buildInputs = pkgs.lib.mkForce [ ];
                   };
                 };
               };

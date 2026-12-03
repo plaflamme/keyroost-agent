@@ -7,7 +7,9 @@
 let
   cfg = config.services.smith-agent;
   enabledSockets =
-    lib.optional cfg.ssh.enable "smithd-ssh.socket" ++ lib.optional cfg.gpg.enable "smithd-gpg.socket";
+    lib.optional cfg.ssh.enable "smithd-ssh.socket"
+    ++ lib.optional cfg.gpg.enable "smithd-gpg.socket"
+    ++ lib.optional cfg.age.enable "smithd-age.socket";
 
   verbosityFlag =
     {
@@ -103,6 +105,28 @@ in
           (for example to `pkgs.gnupg.version`) to match your installed `gpg`
           client and avoid "server is older than us" warnings. When `null`,
           `smithd` uses its built-in default (`2.4.9`).
+        '';
+      };
+    };
+
+    age = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Whether to enable the age plugin protocol socket
+          (`smithd-age.socket` on Linux, `age` launchd socket on macOS).
+        '';
+      };
+
+      socket = lib.mkOption {
+        type = lib.types.str;
+        default = "smithd/age.socket";
+        example = "smithd/my-age.socket";
+        description = ''
+          The age plugin agent's socket; interpreted as a suffix to {env}`$XDG_RUNTIME_DIR`
+          on Linux, or relative to `home.homeDirectory` on macOS (unless an
+          absolute path is given).
         '';
       };
     };
@@ -260,12 +284,16 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       {
-        assertion = cfg.ssh.enable || cfg.gpg.enable;
-        message = "services.smith-agent: at least one of `ssh.enable` or `gpg.enable` must be true.";
+        assertion = cfg.ssh.enable || cfg.gpg.enable || cfg.age.enable;
+        message = "services.smith-agent: at least one of `ssh.enable`, `gpg.enable`, or `age.enable` must be true.";
       }
       {
         assertion = !(cfg.gpg.enable && cfg.applets == "piv");
         message = "services.smith-agent: `gpg.enable` cannot be used with `applets = \"piv\"` because GPG agent support requires an OpenPGP applet.";
+      }
+      {
+        assertion = !(cfg.age.enable && cfg.applets == "openpgp");
+        message = "services.smith-agent: `age.enable` cannot be used with `applets = \"openpgp\"` because age plugin support requires a PIV applet.";
       }
     ];
 
@@ -275,6 +303,14 @@ in
     );
 
     home.packages = [ cfg.package ];
+
+    home.sessionVariables = lib.mkIf (cfg.age.enable && cfg.age.socket != "smithd/age.socket") {
+      SMITH_AGE_SOCK =
+        if pkgs.stdenv.hostPlatform.isLinux then
+          "\${XDG_RUNTIME_DIR}/${cfg.age.socket}"
+        else
+          darwinSocketPath cfg.age.socket;
+    };
 
     sshAuthSock = lib.mkIf cfg.ssh.enable {
       enable = true;
@@ -324,6 +360,19 @@ in
           };
           Install.WantedBy = [ "sockets.target" ];
         };
+
+        "smithd-age" = lib.mkIf cfg.age.enable {
+          Unit.Description = "smithd age plugin socket activation";
+          # systemd specifier syntax; %t is the user runtime directory ($XDG_RUNTIME_DIR)
+          Socket = {
+            Service = "smithd.service";
+            ListenStream = [ "%t/${cfg.age.socket}" ];
+            FileDescriptorName = "age";
+            SocketMode = "0600";
+            DirectoryMode = "0700";
+          };
+          Install.WantedBy = [ "sockets.target" ];
+        };
       };
 
       services."smithd" = {
@@ -360,6 +409,13 @@ in
             gpg = {
               SockType = "stream";
               SockPathName = darwinSocketPath cfg.gpg.socket;
+              SockPathMode = 384; # 0600 in decimal; property lists do not support octal
+            };
+          }
+          // lib.optionalAttrs cfg.age.enable {
+            age = {
+              SockType = "stream";
+              SockPathName = darwinSocketPath cfg.age.socket;
               SockPathMode = 384; # 0600 in decimal; property lists do not support octal
             };
           };

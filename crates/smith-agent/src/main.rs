@@ -286,6 +286,10 @@ struct Cli {
     #[arg(long = "gpg-socket", value_name = "PATH")]
     gpg_socket: Option<PathBuf>,
 
+    /// Bind the age plugin agent to the specified Unix-domain socket.
+    #[arg(long = "age-socket", value_name = "PATH")]
+    age_socket: Option<PathBuf>,
+
     /// Version reported by the GPG agent for `GETINFO version` and `SCD GETINFO version` (e.g. 2.4.9)
     #[arg(
         long = "gpg-version",
@@ -353,6 +357,9 @@ impl Cli {
         }
         if let Some(path) = &self.gpg_socket {
             sockets.insert(Protocol::Gpg, path);
+        }
+        if let Some(path) = &self.age_socket {
+            sockets.insert(Protocol::Age, path);
         }
         sockets
     }
@@ -537,7 +544,7 @@ fn resolve_socket_source(
         Ok(SocketSource::Activated(listeners))
     } else {
         Err(
-            "Either --ssh-socket, --gpg-socket, or systemd (LISTEN_FDS) / launchd socket activation is required."
+            "Either --ssh-socket, --gpg-socket, --age-socket, or systemd (LISTEN_FDS) / launchd socket activation is required."
                 .into(),
         )
     }
@@ -793,14 +800,17 @@ mod tests {
     }
 
     #[test]
-    fn cli_parses_ssh_and_gpg_socket_flags() {
+    fn cli_parses_ssh_gpg_and_age_socket_flags() {
         let default_cli = Cli::try_parse_from(["smithd"]).unwrap();
         assert_eq!(default_cli.ssh_socket, None);
         assert_eq!(default_cli.gpg_socket, None);
+        assert_eq!(default_cli.age_socket, None);
+        assert!(default_cli.protocol_sockets().is_empty());
 
         let ssh_long = Cli::try_parse_from(["smithd", "--ssh-socket", "/tmp/ssh.sock"]).unwrap();
         assert_eq!(ssh_long.ssh_socket, Some(PathBuf::from("/tmp/ssh.sock")));
         assert_eq!(ssh_long.gpg_socket, None);
+        assert_eq!(ssh_long.age_socket, None);
 
         let ssh_alias = Cli::try_parse_from(["smithd", "--socket", "/tmp/legacy.sock"]).unwrap();
         assert_eq!(
@@ -808,25 +818,47 @@ mod tests {
             Some(PathBuf::from("/tmp/legacy.sock"))
         );
         assert_eq!(ssh_alias.gpg_socket, None);
+        assert_eq!(ssh_alias.age_socket, None);
 
         let ssh_short = Cli::try_parse_from(["smithd", "-s", "/tmp/short.sock"]).unwrap();
         assert_eq!(ssh_short.ssh_socket, Some(PathBuf::from("/tmp/short.sock")));
         assert_eq!(ssh_short.gpg_socket, None);
+        assert_eq!(ssh_short.age_socket, None);
 
         let gpg_only = Cli::try_parse_from(["smithd", "--gpg-socket", "/tmp/gpg.sock"]).unwrap();
         assert_eq!(gpg_only.ssh_socket, None);
         assert_eq!(gpg_only.gpg_socket, Some(PathBuf::from("/tmp/gpg.sock")));
+        assert_eq!(gpg_only.age_socket, None);
 
-        let both = Cli::try_parse_from([
+        let age_only = Cli::try_parse_from(["smithd", "--age-socket", "/tmp/age.sock"]).unwrap();
+        assert_eq!(age_only.ssh_socket, None);
+        assert_eq!(age_only.gpg_socket, None);
+        assert_eq!(age_only.age_socket, Some(PathBuf::from("/tmp/age.sock")));
+        assert_eq!(
+            age_only.protocol_sockets(),
+            smith_agent::ProtocolSockets::new().with(Protocol::Age, "/tmp/age.sock")
+        );
+
+        let all = Cli::try_parse_from([
             "smithd",
             "--ssh-socket",
             "/tmp/ssh.sock",
             "--gpg-socket",
             "/tmp/gpg.sock",
+            "--age-socket",
+            "/tmp/age.sock",
         ])
         .unwrap();
-        assert_eq!(both.ssh_socket, Some(PathBuf::from("/tmp/ssh.sock")));
-        assert_eq!(both.gpg_socket, Some(PathBuf::from("/tmp/gpg.sock")));
+        assert_eq!(all.ssh_socket, Some(PathBuf::from("/tmp/ssh.sock")));
+        assert_eq!(all.gpg_socket, Some(PathBuf::from("/tmp/gpg.sock")));
+        assert_eq!(all.age_socket, Some(PathBuf::from("/tmp/age.sock")));
+        assert_eq!(
+            all.protocol_sockets(),
+            smith_agent::ProtocolSockets::new()
+                .with(Protocol::Ssh, "/tmp/ssh.sock")
+                .with(Protocol::Gpg, "/tmp/gpg.sock")
+                .with(Protocol::Age, "/tmp/age.sock")
+        );
     }
 
     #[test]
@@ -850,14 +882,16 @@ mod tests {
         assert_eq!(resolve_systemd_protocol("SSH"), Ok(Protocol::Ssh));
         assert_eq!(resolve_systemd_protocol("gpg"), Ok(Protocol::Gpg));
         assert_eq!(resolve_systemd_protocol("GPG"), Ok(Protocol::Gpg));
+        assert_eq!(resolve_systemd_protocol("age"), Ok(Protocol::Age));
+        assert_eq!(resolve_systemd_protocol("AGE"), Ok(Protocol::Age));
 
         let empty_err = resolve_systemd_protocol("").unwrap_err();
         assert!(empty_err.contains("FileDescriptorName"));
-        assert!(empty_err.contains("ssh, gpg"));
+        assert!(empty_err.contains("ssh, gpg, age"));
 
         let unit_err = resolve_systemd_protocol("smithd.socket").unwrap_err();
         assert!(unit_err.contains("FileDescriptorName"));
-        assert!(unit_err.contains("ssh, gpg"));
+        assert!(unit_err.contains("ssh, gpg, age"));
 
         let other_err = resolve_systemd_protocol("other").unwrap_err();
         assert!(other_err.contains("FileDescriptorName"));
@@ -1460,7 +1494,7 @@ mod tests {
             reader_probe(true, true, true, true),
         )
         .unwrap_err();
-        assert!(err.contains("ssh") && err.contains("gpg"));
+        assert!(err.contains("ssh") && err.contains("gpg") && err.contains("age"));
     }
 
     #[test]
@@ -1598,6 +1632,169 @@ mod tests {
                 use_openpgp: true,
                 connection_mode: ConnectionMode::Persistent,
             })
+        );
+    }
+
+    #[test]
+    fn resolve_config_age_only_matrix() {
+        let age_only = protocols(&[Protocol::Age]);
+
+        // Age-only + --applet=openpgp is always rejected.
+        assert!(
+            resolve_config(
+                AppletSelection::OpenPgp,
+                ConnectionSelection::Auto,
+                &age_only,
+                reader_probe(true, true, true, true),
+            )
+            .is_err()
+        );
+
+        // Age-only + Auto requires PIV.
+        assert!(
+            resolve_config(
+                AppletSelection::Auto,
+                ConnectionSelection::Auto,
+                &age_only,
+                reader_probe(false, true, false, true),
+            )
+            .is_err()
+        );
+
+        // Age-only + Auto enables only PIV (never OpenPGP, even if OpenPGP has keys) -> Persistent.
+        assert_eq!(
+            resolve_config(
+                AppletSelection::Auto,
+                ConnectionSelection::Auto,
+                &age_only,
+                reader_probe(true, true, false, true),
+            ),
+            Ok(ResolvedConfig {
+                use_piv: true,
+                use_openpgp: false,
+                connection_mode: ConnectionMode::Persistent,
+            })
+        );
+
+        // Age-only + Piv -> Persistent.
+        assert_eq!(
+            resolve_config(
+                AppletSelection::Piv,
+                ConnectionSelection::Auto,
+                &age_only,
+                reader_probe(true, false, false, false),
+            ),
+            Ok(ResolvedConfig {
+                use_piv: true,
+                use_openpgp: false,
+                connection_mode: ConnectionMode::Persistent,
+            })
+        );
+    }
+
+    #[test]
+    fn resolve_config_age_with_ssh_and_gpg_matrix() {
+        let ssh_age = protocols(&[Protocol::Ssh, Protocol::Age]);
+
+        // SSH + Age + --applet=openpgp is rejected.
+        assert!(
+            resolve_config(
+                AppletSelection::OpenPgp,
+                ConnectionSelection::Auto,
+                &ssh_age,
+                reader_probe(true, true, true, true),
+            )
+            .is_err()
+        );
+
+        // SSH + Age + Auto when OpenPGP has no keys -> PIV-only, Persistent.
+        assert_eq!(
+            resolve_config(
+                AppletSelection::Auto,
+                ConnectionSelection::Auto,
+                &ssh_age,
+                reader_probe(true, true, true, false),
+            ),
+            Ok(ResolvedConfig {
+                use_piv: true,
+                use_openpgp: false,
+                connection_mode: ConnectionMode::Persistent,
+            })
+        );
+
+        // SSH + Age + Auto when OpenPGP has keys -> both PIV and OpenPGP, Ephemeral.
+        assert_eq!(
+            resolve_config(
+                AppletSelection::Auto,
+                ConnectionSelection::Auto,
+                &ssh_age,
+                reader_probe(true, true, false, true),
+            ),
+            Ok(ResolvedConfig {
+                use_piv: true,
+                use_openpgp: true,
+                connection_mode: ConnectionMode::Ephemeral,
+            })
+        );
+
+        // Age + GPG + Auto requires both PIV and OpenPGP -> Ephemeral.
+        let age_gpg = protocols(&[Protocol::Age, Protocol::Gpg]);
+        assert_eq!(
+            resolve_config(
+                AppletSelection::Auto,
+                ConnectionSelection::Auto,
+                &age_gpg,
+                reader_probe(true, true, false, false),
+            ),
+            Ok(ResolvedConfig {
+                use_piv: true,
+                use_openpgp: true,
+                connection_mode: ConnectionMode::Ephemeral,
+            })
+        );
+
+        // Age + GPG + --applet=piv is rejected.
+        assert!(
+            resolve_config(
+                AppletSelection::Piv,
+                ConnectionSelection::Auto,
+                &age_gpg,
+                reader_probe(true, true, true, true),
+            )
+            .is_err()
+        );
+
+        // Age + GPG + --applet=openpgp is rejected.
+        assert!(
+            resolve_config(
+                AppletSelection::OpenPgp,
+                ConnectionSelection::Auto,
+                &age_gpg,
+                reader_probe(true, true, true, true),
+            )
+            .is_err()
+        );
+
+        // Age + GPG + Auto without PIV is rejected.
+        assert!(
+            resolve_config(
+                AppletSelection::Auto,
+                ConnectionSelection::Auto,
+                &age_gpg,
+                reader_probe(false, true, false, true),
+            )
+            .is_err()
+        );
+
+        // Age + GPG + Persistent is rejected.
+        assert!(
+            resolve_config(
+                AppletSelection::Auto,
+                ConnectionSelection::Persistent,
+                &age_gpg,
+                reader_probe(true, true, true, true),
+            )
+            .is_err()
         );
     }
 

@@ -16,6 +16,7 @@ use tokio::task::JoinSet;
 use tracing::debug;
 
 pub use keyroost_piv::Slot as PivSlot;
+use smith_age::AgeAgent;
 pub use smith_core::card::Serial;
 use smith_core::{
     AgentContext, ProtocolAgent,
@@ -64,11 +65,13 @@ pub enum Protocol {
     Ssh,
     /// GPG agent (Assuan) protocol.
     Gpg,
+    /// Age (`age-plugin-smith-agent`) protocol.
+    Age,
 }
 
 impl Protocol {
     /// All supported protocols in canonical order.
-    pub const ALL: &[Self] = &[Self::Ssh, Self::Gpg];
+    pub const ALL: &[Self] = &[Self::Ssh, Self::Gpg, Self::Age];
 
     /// Canonical lowercase name of this protocol (used for systemd `LISTEN_FDNAMES` and diagnostics).
     #[must_use]
@@ -76,6 +79,7 @@ impl Protocol {
         match self {
             Self::Ssh => "ssh",
             Self::Gpg => "gpg",
+            Self::Age => "age",
         }
     }
 
@@ -99,6 +103,10 @@ impl Protocol {
             Self::Gpg => AppletSupport {
                 piv: false,
                 openpgp: true,
+            },
+            Self::Age => AppletSupport {
+                piv: true,
+                openpgp: false,
             },
         }
     }
@@ -154,6 +162,15 @@ impl Protocol {
                     socket_name,
                     ctx.gpg_version.clone(),
                 )))
+            }
+            Self::Age => {
+                let Some(piv) = ctx.piv.clone() else {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "age protocol requires PIV options",
+                    ));
+                };
+                Ok(Arc::new(AgeAgent::from_piv(piv, ctx.idle_tracker.clone())))
             }
         }
     }
@@ -815,9 +832,9 @@ pub async fn run_with_listeners(
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentOptions, ConnectionMode, OpenPgpOptions, PinCacheStrategy, Protocol, ProtocolListener,
-        ProtocolListeners, ProtocolSockets, parse_duration, parse_gpg_version, parse_serial,
-        run_protocols, run_with_listeners,
+        AgentOptions, AppletSupport, ConnectionMode, OpenPgpOptions, PinCacheStrategy, PivOptions,
+        Protocol, ProtocolListener, ProtocolListeners, ProtocolSockets, parse_duration,
+        parse_gpg_version, parse_serial, run_protocols, run_with_listeners,
     };
     use crate::Serial;
     use std::path::PathBuf;
@@ -1267,5 +1284,81 @@ mod tests {
         server_task.abort();
         let err = server_task.await.unwrap_err();
         assert!(err.is_cancelled());
+    }
+
+    #[test]
+    fn protocol_age_metadata_and_applets() {
+        assert_eq!(
+            Protocol::ALL,
+            &[Protocol::Ssh, Protocol::Gpg, Protocol::Age]
+        );
+        assert_eq!(Protocol::Age.name(), "age");
+        assert_eq!(Protocol::from_name("age"), Some(Protocol::Age));
+        assert_eq!(Protocol::from_name("AGE"), Some(Protocol::Age));
+
+        let support = Protocol::Age.supported_applets();
+        assert_eq!(
+            support,
+            AppletSupport {
+                piv: true,
+                openpgp: false,
+            }
+        );
+        assert!(support.requires_piv());
+        assert!(!support.requires_openpgp());
+    }
+
+    #[tokio::test]
+    async fn run_with_listeners_age_requires_piv_options() {
+        let age_path = std::env::temp_dir().join(format!(
+            "smith-agent-age-missing-piv-{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&age_path);
+        let _age_guard = RemoveFileOnDrop(age_path.clone());
+        let age_listener = UnixListener::bind(&age_path).unwrap();
+
+        let err = run_with_listeners(
+            ProtocolListeners::new().with(Protocol::Age, age_listener),
+            AgentOptions::default(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(
+            err.to_string()
+                .contains("age protocol requires PIV options")
+        );
+    }
+
+    #[tokio::test]
+    async fn run_with_listeners_age_serves_and_exits_on_idle() {
+        let age_path =
+            std::env::temp_dir().join(format!("smith-agent-age-idle-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&age_path);
+        let _age_guard = RemoveFileOnDrop(age_path.clone());
+        let age_listener = UnixListener::bind(&age_path).unwrap();
+
+        let client_path = age_path.clone();
+        let client_task = tokio::spawn(async move {
+            let mut stream = UnixStream::connect(&client_path).await.unwrap();
+            stream.write_all(b"unknown\n").await.unwrap();
+            stream.shutdown().await.unwrap();
+        });
+
+        let result = run_with_listeners(
+            ProtocolListeners::new().with(Protocol::Age, age_listener),
+            AgentOptions {
+                piv: Some(PivOptions::new("mock-reader")),
+                connection_mode: ConnectionMode::Persistent,
+                idle_timeout: Some(Duration::from_millis(60)),
+                exit_on_idle: true,
+                ..Default::default()
+            },
+        )
+        .await;
+
+        client_task.await.unwrap();
+        assert!(result.is_ok());
     }
 }
