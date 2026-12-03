@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -1188,13 +1189,16 @@ async fn run_decrypt_op<C: GpgCardBackend>(
     prompt_env: Option<&PinentryEnv>,
 ) -> Result<CardOperationOutcome<Vec<u8>>, DecryptOpError> {
     match (enc_val, attrs) {
-        (EncVal::Rsa { a }, AlgorithmAttributes::Rsa(_)) => {
+        (EncVal::Rsa { a }, AlgorithmAttributes::Rsa(rsa)) => {
+            let cryptogram =
+                normalize_rsa_cryptogram(a, rsa.n_bits).map_err(DecryptOpError::InvalidData)?;
             trace!(
                 expected_serial = %expected_serial,
-                ciphertext_len = a.len(),
+                raw_len = a.len(),
+                ciphertext_len = cryptogram.len(),
                 "calling card decrypt_rsa"
             );
-            card.decrypt_rsa(expected_serial, a, prompt_desc, prompt_env)
+            card.decrypt_rsa(expected_serial, &cryptogram, prompt_desc, prompt_env)
                 .await
                 .map_err(DecryptOpError::Card)
         }
@@ -1233,6 +1237,34 @@ async fn run_decrypt_op<C: GpgCardBackend>(
             Err(DecryptOpError::InvalidData(
                 "Ciphertext algorithm does not match selected key",
             ))
+        }
+    }
+}
+
+fn normalize_rsa_cryptogram(raw: &[u8], n_bits: u16) -> Result<Cow<'_, [u8]>, &'static str> {
+    let n_bits_usize = usize::from(n_bits);
+    if n_bits_usize == 0 || !n_bits_usize.is_multiple_of(8) {
+        return Err("Invalid RSA modulus length");
+    }
+    let modulus_len = n_bits_usize / 8;
+
+    // GnuPG/libgcrypt encodes RSA ciphertext `a` as a signed big-endian MPI:
+    // values with MSB >= 0x80 carry a leading 0x00 sign byte, while values
+    // with leading zero bytes may be shorter than the modulus length.
+    // OpenPGP Card PSO:DECIPHER expects an exact `modulus_len`-byte block.
+    let first_nonzero = raw.iter().position(|&b| b != 0).unwrap_or(raw.len());
+    let trimmed = &raw[first_nonzero..];
+    if trimmed.len() > modulus_len {
+        return Err("RSA ciphertext exceeds key modulus length");
+    }
+
+    match raw.len().cmp(&modulus_len) {
+        std::cmp::Ordering::Equal => Ok(Cow::Borrowed(raw)),
+        std::cmp::Ordering::Greater => Ok(Cow::Borrowed(&raw[raw.len() - modulus_len..])),
+        std::cmp::Ordering::Less => {
+            let mut padded = vec![0u8; modulus_len];
+            padded[modulus_len - trimmed.len()..].copy_from_slice(trimmed);
+            Ok(Cow::Owned(padded))
         }
     }
 }
@@ -2048,7 +2080,9 @@ mod tests {
             gpg_err_make(GPG_ERR_SOURCE_GPGAGENT, GPG_ERR_CANCELED)
         )));
 
-        assert_eq!(card.rsa_decrypt_calls()[0].input, b"ABCD");
+        let mut expected_rsa_input = vec![0u8; 256];
+        expected_rsa_input[252..].copy_from_slice(b"ABCD");
+        assert_eq!(card.rsa_decrypt_calls()[0].input, expected_rsa_input);
         assert_eq!(card.ecdh_decrypt_calls()[0].input, b"WXYZ");
 
         client.command("BYE").await;
@@ -2096,6 +2130,120 @@ mod tests {
 
         // Card must receive the raw 32-byte coordinate without the 0x40 prefix.
         assert_eq!(card.ecdh_decrypt_calls()[0].input, raw_u);
+
+        client.command("BYE").await;
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn pkdecrypt_normalizes_rsa_mpi_to_modulus_len() {
+        let attrs = AlgorithmAttributes::Rsa(RsaAttributes {
+            n_bits: 4096,
+            e_bits: 17,
+            format: RsaImportFormat::Standard,
+        });
+        let mut modulus = vec![0xB5; 512];
+        modulus[511] = 0x01;
+        let public_key = PublicKey::Rsa {
+            modulus,
+            exponent: vec![0x01, 0x00, 0x01],
+        };
+        let rsa_kg = compute_keygrip(attrs, &public_key).unwrap();
+        let rsa_info = OpenPgpKeyInfo {
+            slot: KeyCrt::Decrypt,
+            attrs,
+            public_key,
+            fingerprint: [0x22; 20],
+            aid: test_aid(),
+            serial: Some(42),
+            full_serial: Serial::new(42).unwrap(),
+        };
+
+        let card = MockCard::new(vec![rsa_info]);
+        card.push_rsa_decrypt(Ok(CardOperationOutcome::Completed(
+            b"rsa4096-session-1".to_vec(),
+        )));
+        card.push_rsa_decrypt(Ok(CardOperationOutcome::Completed(
+            b"rsa4096-session-2".to_vec(),
+        )));
+
+        let (mut client, handle) = spawn_server(
+            card.clone(),
+            IdleTracker::new(),
+            None,
+            GpgKeyCache::new(),
+            None,
+            DEFAULT_AGENT_VERSION.to_owned(),
+        )
+        .await;
+
+        assert_eq!(client.command(&format!("SETKEY {rsa_kg}")).await.2, "OK");
+
+        let rsa_enc_val = |a: Vec<u8>| {
+            Sexp::List(vec![
+                Sexp::Atom(b"enc-val".to_vec()),
+                Sexp::List(vec![
+                    Sexp::Atom(b"rsa".to_vec()),
+                    Sexp::List(vec![Sexp::Atom(b"a".to_vec()), Sexp::Atom(a)]),
+                ]),
+            ])
+            .to_canonical()
+        };
+
+        // 1. 513-byte libgcrypt signed MPI (leading 0x00 because MSB >= 0x80):
+        // card must receive the 512-byte big-endian cryptogram without the sign byte.
+        let mut raw_512 = vec![0x42u8; 512];
+        raw_512[0] = 0x9A;
+        let mut mpi_513 = Vec::with_capacity(513);
+        mpi_513.push(0x00);
+        mpi_513.extend_from_slice(&raw_512);
+
+        let (_, _, term) = client.command("PKDECRYPT").await;
+        assert_eq!(term, "INQUIRE CIPHERTEXT");
+        send_data_bytes(&mut client.writer, &rsa_enc_val(mpi_513))
+            .await
+            .unwrap();
+        client.send_line("END").await;
+        let (status, data, term) = client.read_until_terminal().await;
+        assert_eq!(term, "OK");
+        assert_eq!(status, vec!["S PADDING 0"]);
+        assert_eq!(data, encode_decrypt_value(b"rsa4096-session-1"));
+
+        // 2. Short 510-byte MPI (leading zero bytes stripped by libgcrypt):
+        // card must receive a 512-byte cryptogram left-padded with two 0x00 bytes.
+        let short_510 = vec![0x5Cu8; 510];
+        let mut expected_padded = vec![0x00, 0x00];
+        expected_padded.extend_from_slice(&short_510);
+
+        let (_, _, term) = client.command("PKDECRYPT").await;
+        assert_eq!(term, "INQUIRE CIPHERTEXT");
+        send_data_bytes(&mut client.writer, &rsa_enc_val(short_510))
+            .await
+            .unwrap();
+        client.send_line("END").await;
+        let (status, data, term) = client.read_until_terminal().await;
+        assert_eq!(term, "OK");
+        assert_eq!(status, vec!["S PADDING 0"]);
+        assert_eq!(data, encode_decrypt_value(b"rsa4096-session-2"));
+
+        // 3. Oversized 513-byte ciphertext with non-zero leading byte must be rejected.
+        let oversized = vec![0x80u8; 513];
+        let (_, _, term) = client.command("PKDECRYPT").await;
+        assert_eq!(term, "INQUIRE CIPHERTEXT");
+        send_data_bytes(&mut client.writer, &rsa_enc_val(oversized))
+            .await
+            .unwrap();
+        client.send_line("END").await;
+        let (_, _, term) = client.read_until_terminal().await;
+        assert!(term.starts_with(&format!(
+            "ERR {} ",
+            gpg_err_make(GPG_ERR_SOURCE_GPGAGENT, GPG_ERR_INV_DATA)
+        )));
+
+        let calls = card.rsa_decrypt_calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].input, raw_512);
+        assert_eq!(calls[1].input, expected_padded);
 
         client.command("BYE").await;
         handle.await.unwrap();
