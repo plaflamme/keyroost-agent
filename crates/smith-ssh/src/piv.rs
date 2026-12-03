@@ -17,19 +17,21 @@ use smith_core::{
     pinentry::Applet,
 };
 
-use crate::protocol::ssh::{backend::SshApplet, error::SshError};
+use crate::{backend::SshApplet, error::SshError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PivCachedIdentity {
+pub struct PivCachedIdentity {
     slot: Slot,
     key_alg: KeyAlg,
     serial: Serial,
 }
 
-pub(crate) fn probe_identities(
-    filter: &CardFilter,
-    slots: Option<&[Slot]>,
-) -> Result<bool, SshError> {
+/// Check whether any PIV applet matching `filter` has at least one usable SSH identity.
+///
+/// # Errors
+///
+/// Returns an error if communicating with PC/SC fails.
+pub fn probe_identities(filter: &CardFilter, slots: Option<&[Slot]>) -> Result<bool, SshError> {
     let keys = PivCard::list_keys_ephemeral(filter, slots)?;
     Ok(keys.into_iter().any(|key| key_to_identity(key).is_ok()))
 }
@@ -209,8 +211,8 @@ fn ssh_public_credentials(
 #[cfg(test)]
 mod tests {
     use super::{PivKeyInfo, key_to_identity, ssh_public_credentials};
-    use crate::Serial;
     use keyroost_piv::{KeyAlg, PublicKey, Slot};
+    use smith_core::card::Serial;
     use ssh_agent_lib::{proto::PublicCredential, ssh_key::public::KeyData};
 
     #[test]

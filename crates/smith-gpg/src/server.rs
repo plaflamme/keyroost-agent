@@ -20,7 +20,7 @@ use smith_core::{
     pinentry::{PinProvider, PinentryEnv},
 };
 
-use crate::protocol::gpg::{
+use crate::{
     GpgCachedKey, GpgCardBackend, GpgKeyCache,
     keygrip::{Keygrip, compute_keygrip},
     scd,
@@ -30,10 +30,10 @@ use crate::protocol::gpg::{
     },
 };
 
-pub(crate) const GPG_OPENPGP_SLOTS: [KeyCrt; 3] = [KeyCrt::Sign, KeyCrt::Decrypt, KeyCrt::Auth];
+pub const GPG_OPENPGP_SLOTS: [KeyCrt; 3] = [KeyCrt::Sign, KeyCrt::Decrypt, KeyCrt::Auth];
 
 /// Default reported `gpg-agent` version for `GETINFO version` (`GnuPG` parses `major.minor.micro`).
-pub(crate) const DEFAULT_AGENT_VERSION: &str = "2.4.9";
+pub const DEFAULT_AGENT_VERSION: &str = "2.4.9";
 
 /// Maximum encoded bytes per `D ` line (`"D "` + payload + `"\n"` <= `MAX_LINE_LEN`).
 const MAX_DATA_LINE_PAYLOAD: usize = MAX_LINE_LEN - 4;
@@ -1522,7 +1522,7 @@ pub(super) fn map_card_error(err: &Error) -> (u32, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::gpg::test_support::MockCard;
+    use crate::test_support::MockCard;
     use keyroost_openpgp::{PublicKey, RsaAttributes, RsaImportFormat};
     use smith_core::card::OpenPgpKeyInfo;
     use smith_core::pin_cache::MemoryCachedPinProvider;

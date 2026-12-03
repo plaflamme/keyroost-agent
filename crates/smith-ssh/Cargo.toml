@@ -1,0 +1,31 @@
+[package]
+name = "smith-ssh"
+version.workspace = true
+edition.workspace = true
+description = "SSH agent (ssh-agent) protocol frontend for smith-agent"
+
+[dependencies]
+ecdsa = "0.16"
+keyroost-openpgp = { version = "0.14.0" }
+keyroost-piv = { version = "0.14.0" }
+p256 = "0.13"
+p384 = "0.13"
+p521 = "0.13"
+sha2 = "0.10"
+signature = "2"
+smith-core = { path = "../smith-core" }
+ssh-agent-lib = "0.6"
+tokio = { version = "1", default-features = false, features = ["net", "rt"] }
+tracing = "0.1"
+
+[dev-dependencies]
+keyroost-transport = { version = "0.14.0" }
+smith-core = { path = "../smith-core", features = ["test-support"] }
+tokio = { version = "1", default-features = false, features = [
+    "macros",
+    "rt-multi-thread",
+    "time",
+] }
+
+[lints]
+workspace = true

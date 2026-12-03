@@ -14,10 +14,10 @@ use smith_core::{
     pinentry::Applet,
 };
 
-use crate::protocol::ssh::{backend::SshApplet, error::SshError};
+use crate::{backend::SshApplet, error::SshError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct OpenPgpCachedIdentity {
+pub struct OpenPgpCachedIdentity {
     slot: KeyCrt,
     attrs: AlgorithmAttributes,
     serial: Serial,
@@ -35,7 +35,12 @@ const SHA512_DIGEST_INFO_PREFIX: &[u8] = &[
     0x00, 0x04, 0x40,
 ];
 
-pub(crate) fn probe_identities(filter: &CardFilter) -> Result<bool, SshError> {
+/// Check whether any `OpenPGP` applet matching `filter` has at least one usable SSH identity.
+///
+/// # Errors
+///
+/// Returns an error if communicating with PC/SC fails.
+pub fn probe_identities(filter: &CardFilter) -> Result<bool, SshError> {
     let keys = OpenPgpCard::list_keys_ephemeral(filter, &SSH_OPENPGP_SLOTS)?;
     Ok(!keys_to_identities(keys).is_empty())
 }
@@ -289,10 +294,10 @@ mod tests {
         KeyCrt, OpenPgpKeyInfo, encode_signature, key_to_identity, prepare_sign_input,
         ssh_public_credentials,
     };
-    use crate::Serial;
     use keyroost_openpgp::{
         AlgorithmAttributes, Curve, EccKind, PublicKey, RsaAttributes, RsaImportFormat,
     };
+    use smith_core::card::Serial;
     use ssh_agent_lib::{
         proto::PublicCredential,
         ssh_key::{Algorithm, HashAlg, public::KeyData},

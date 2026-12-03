@@ -1,7 +1,7 @@
-pub(crate) mod backend;
-pub(crate) mod error;
-pub(crate) mod openpgp;
-pub(crate) mod piv;
+pub mod backend;
+pub mod error;
+pub mod openpgp;
+pub mod piv;
 pub(crate) mod session_bind;
 
 use std::sync::Arc;
@@ -19,12 +19,12 @@ use tracing::{debug, trace, warn};
 
 use smith_core::{BoxFuture, ProtocolAgent, idle::IdleTracker, pinentry::PinProvider};
 
-use crate::protocol::ssh::{
+use crate::{
     backend::{SignOutcome, SshBackend},
     session_bind::{SessionBindings, decode_session_bind},
 };
 
-pub(crate) struct SshAgent {
+pub struct SshAgent {
     backends: Arc<[Arc<dyn SshBackend>]>,
     idle_tracker: IdleTracker,
     pin_provider: Arc<dyn PinProvider>,
@@ -45,7 +45,8 @@ impl Clone for SshAgent {
 }
 
 impl SshAgent {
-    pub(crate) fn new(
+    #[must_use]
+    pub fn new(
         backends: Vec<Arc<dyn SshBackend>>,
         idle_tracker: IdleTracker,
         pin_provider: Arc<dyn PinProvider>,
@@ -63,17 +64,17 @@ impl SshAgent {
         &self.session_bindings
     }
 
-    pub(crate) async fn disconnect(&self) {
+    pub async fn disconnect(&self) {
         for backend in self.backends.iter() {
             backend.disconnect().await;
         }
     }
 
-    pub(crate) fn clear_pin_cache(&self) {
+    pub fn clear_pin_cache(&self) {
         self.pin_provider.clear_cache();
     }
 
-    pub(crate) fn clear_identity_cache(&self) {
+    pub fn clear_identity_cache(&self) {
         for backend in self.backends.iter() {
             backend.clear_cache();
         }

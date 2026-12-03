@@ -1,0 +1,28 @@
+[package]
+name = "smith-gpg"
+version.workspace = true
+edition.workspace = true
+description = "GPG agent (Assuan) and SCD protocol frontend for smith-agent"
+
+[dependencies]
+keyroost-openpgp = { version = "0.14.0" }
+keyroost-transport = { version = "0.14.0" }
+sha1 = "0.10"
+smith-core = { path = "../smith-core" }
+tokio = { version = "1", default-features = false, features = [
+    "io-util",
+    "net",
+    "rt",
+] }
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", default-features = false, features = [
+    "macros",
+    "rt-multi-thread",
+    "sync",
+    "time",
+] }
+
+[lints]
+workspace = true

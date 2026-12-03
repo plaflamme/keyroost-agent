@@ -11,7 +11,7 @@ use smith_core::{
     pinentry::PinentryEnv,
 };
 
-use crate::protocol::gpg::GpgCardBackend;
+use crate::GpgCardBackend;
 
 #[derive(Clone)]
 pub(super) struct MockCallRecord {

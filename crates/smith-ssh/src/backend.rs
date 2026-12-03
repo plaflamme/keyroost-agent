@@ -8,7 +8,7 @@ use smith_core::{Cache, card::CardOperationOutcome};
 use super::error::SshError;
 
 #[derive(Debug)]
-pub(crate) enum SignOutcome {
+pub enum SignOutcome {
     /// Successfully produced an SSH signature.
     Signed(Signature),
     /// Matching key was found, but the user cancelled the PIN prompt.
@@ -18,7 +18,7 @@ pub(crate) enum SignOutcome {
 }
 
 #[ssh_agent_lib::async_trait]
-pub(crate) trait SshBackend: Send + Sync {
+pub trait SshBackend: Send + Sync {
     async fn disconnect(&self);
     fn clear_cache(&self);
     fn has_cached_identity(&self, credential: &PublicCredential) -> bool;
@@ -32,7 +32,7 @@ pub(crate) trait SshBackend: Send + Sync {
 }
 
 #[ssh_agent_lib::async_trait]
-pub(crate) trait SshApplet: Send + Sync {
+pub trait SshApplet: Send + Sync {
     type Meta: Copy + Send + Sync + 'static;
 
     fn name(&self) -> &'static str;
@@ -48,13 +48,14 @@ pub(crate) trait SshApplet: Send + Sync {
     ) -> Result<CardOperationOutcome<Signature>, SshError>;
 }
 
-pub(crate) struct CachedSshBackend<A: SshApplet> {
+pub struct CachedSshBackend<A: SshApplet> {
     applet: A,
     cache: Cache<PublicCredential, A::Meta>,
 }
 
 impl<A: SshApplet> CachedSshBackend<A> {
-    pub(crate) fn new(applet: A) -> Self {
+    #[must_use]
+    pub fn new(applet: A) -> Self {
         Self {
             applet,
             cache: Cache::new(),

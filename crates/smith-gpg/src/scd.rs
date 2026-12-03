@@ -12,7 +12,7 @@ use smith_core::{
     card::{OpenPgpCardStatus, OpenPgpKeyInfo},
 };
 
-use crate::protocol::gpg::{
+use crate::{
     GpgCardBackend,
     keygrip::compute_keygrip,
     server::{
@@ -624,7 +624,7 @@ mod tests {
         pinentry::{DirectPinProvider, SystemPinentry},
     };
 
-    use crate::protocol::gpg::{
+    use crate::{
         GpgKeyCache,
         keygrip::{Keygrip, compute_keygrip},
         server::{DEFAULT_AGENT_VERSION, serve_connection},

@@ -15,16 +15,6 @@ use tokio::net::UnixListener;
 use tokio::task::JoinSet;
 use tracing::debug;
 
-mod protocol;
-
-use crate::protocol::{
-    gpg::{GPG_OPENPGP_SLOTS, GpgAgent},
-    ssh::{
-        SshAgent,
-        backend::{CachedSshBackend, SshBackend},
-        openpgp as ssh_openpgp, piv as ssh_piv,
-    },
-};
 pub use keyroost_piv::Slot as PivSlot;
 pub use smith_core::card::Serial;
 use smith_core::{
@@ -34,9 +24,15 @@ use smith_core::{
     pin_cache, pinentry,
 };
 pub use smith_core::{ConnectionMode, PinCacheStrategy};
+use smith_gpg::{GPG_OPENPGP_SLOTS, GpgAgent};
+use smith_ssh::{
+    SshAgent,
+    backend::{CachedSshBackend, SshBackend},
+    openpgp as ssh_openpgp, piv as ssh_piv,
+};
 
 /// Default GPG agent version reported for `GETINFO version` and `SCD GETINFO version`.
-pub const DEFAULT_GPG_VERSION: &str = protocol::gpg::DEFAULT_AGENT_VERSION;
+pub const DEFAULT_GPG_VERSION: &str = smith_gpg::DEFAULT_AGENT_VERSION;
 
 /// Smart-card applets supported by a [`Protocol`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

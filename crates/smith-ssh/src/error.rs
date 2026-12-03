@@ -4,7 +4,7 @@ use ssh_agent_lib::{proto::Error as ProtoError, ssh_key};
 
 #[non_exhaustive]
 #[derive(Debug)]
-pub(crate) enum SshError {
+pub enum SshError {
     Core(smith_core::Error),
     SshKey(ssh_key::Error),
     Signature(signature::Error),

@@ -18,7 +18,7 @@ use smith_core::{
     pinentry::{PinProvider, PinentryEnv},
 };
 
-use crate::protocol::gpg::keygrip::Keygrip;
+use crate::keygrip::Keygrip;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct GpgCachedKey {
@@ -122,10 +122,10 @@ impl GpgCardBackend for OpenPgpCard {
     }
 }
 
-pub(crate) use server::{DEFAULT_AGENT_VERSION, GPG_OPENPGP_SLOTS};
+pub use server::{DEFAULT_AGENT_VERSION, GPG_OPENPGP_SLOTS};
 
 #[derive(Clone)]
-pub(crate) struct GpgAgent {
+pub struct GpgAgent {
     openpgp: OpenPgpCard,
     idle_tracker: IdleTracker,
     pin_provider: Arc<dyn PinProvider>,
@@ -135,7 +135,8 @@ pub(crate) struct GpgAgent {
 }
 
 impl GpgAgent {
-    pub(crate) fn new(
+    #[must_use]
+    pub fn new(
         openpgp: OpenPgpCard,
         idle_tracker: IdleTracker,
         pin_provider: Arc<dyn PinProvider>,
@@ -152,11 +153,11 @@ impl GpgAgent {
         }
     }
 
-    pub(crate) async fn disconnect(&self) {
+    pub async fn disconnect(&self) {
         self.openpgp.disconnect().await;
     }
 
-    pub(crate) fn clear_key_cache(&self) {
+    pub fn clear_key_cache(&self) {
         self.key_cache.clear();
     }
 }
