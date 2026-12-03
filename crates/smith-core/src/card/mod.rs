@@ -55,7 +55,7 @@ mod worker;
 
 pub use discovery::CardFilter;
 pub use openpgp::{OpenPgpCard, OpenPgpCardStatus, OpenPgpKeyInfo};
-pub use piv::{PivCard, PivKeyInfo, parse_slot as parse_piv_slot};
+pub use piv::{PivCard, PivCertificateInfo, PivKeyInfo, parse_slot as parse_piv_slot};
 pub use serial::Serial;
 
 #[derive(Debug, PartialEq, Eq)]
