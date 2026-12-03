@@ -1,31 +1,51 @@
 pub(crate) mod backend;
 pub(crate) mod openpgp;
 pub(crate) mod piv;
+pub(crate) mod session_bind;
 
 use std::sync::Arc;
 
 use ssh_agent_lib::{
     error::AgentError,
-    proto::{Extension, Identity, ProtoError, PublicCredential, SignRequest},
+    proto::{
+        Extension, Identity, PublicCredential, SignRequest,
+        extension::{MessageExtension, QueryResponse, SessionBind},
+    },
     ssh_key::{HashAlg, Signature},
 };
 use tokio::net::UnixListener;
-use tracing::{debug, trace};
+use tracing::{debug, trace, warn};
 
 use crate::{
     idle::IdleTracker,
     pinentry::PinProvider,
     protocol::{
         BoxFuture, ProtocolAgent,
-        ssh::backend::{SignOutcome, SshBackend},
+        ssh::{
+            backend::{SignOutcome, SshBackend},
+            session_bind::{SessionBindings, decode_session_bind},
+        },
     },
 };
 
-#[derive(Clone)]
 pub(crate) struct SshAgent {
     backends: Arc<[Arc<dyn SshBackend>]>,
     idle_tracker: IdleTracker,
     pin_provider: Arc<dyn PinProvider>,
+    session_bindings: SessionBindings,
+}
+
+impl Clone for SshAgent {
+    /// Clones shared agent state for a new client connection with a fresh,
+    /// unbound [`SessionBindings`] state.
+    fn clone(&self) -> Self {
+        Self {
+            backends: Arc::clone(&self.backends),
+            idle_tracker: self.idle_tracker.clone(),
+            pin_provider: Arc::clone(&self.pin_provider),
+            session_bindings: SessionBindings::default(),
+        }
+    }
 }
 
 impl SshAgent {
@@ -38,7 +58,13 @@ impl SshAgent {
             backends: backends.into(),
             idle_tracker,
             pin_provider,
+            session_bindings: SessionBindings::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn session_bindings(&self) -> &SessionBindings {
+        &self.session_bindings
     }
 
     pub(crate) async fn disconnect(&self) {
@@ -86,7 +112,17 @@ impl ssh_agent_lib::agent::Session for SshAgent {
     }
 
     async fn sign(&mut self, request: SignRequest) -> Result<Signature, AgentError> {
-        debug!("sign({})", format_credential(&request.credential));
+        if let Some(last) = self.session_bindings.last() {
+            debug!(
+                credential = %format_credential(&request.credential),
+                host_key = %last.host_key_summary(),
+                forwarding = self.session_bindings.is_forwarding(),
+                hops = self.session_bindings.bindings().len(),
+                "sign"
+            );
+        } else {
+            debug!("sign({})", format_credential(&request.credential));
+        }
         self.idle_tracker.record_activity();
 
         let rsa_sig_hash = if request.flags & 0x02 != 0 {
@@ -155,9 +191,43 @@ impl ssh_agent_lib::agent::Session for SshAgent {
             ?details,
             "extension details"
         );
-        Err(AgentError::from(ProtoError::UnsupportedCommand {
-            command: 27,
-        }))
+        self.idle_tracker.record_activity();
+
+        match extension.name.as_str() {
+            SessionBind::NAME => {
+                let bind = decode_session_bind(details).map_err(|err| {
+                    warn!(%err, "rejected session-bind@openssh.com request");
+                    AgentError::Failure
+                })?;
+                let bound = self.session_bindings.bind(bind).map_err(|err| {
+                    warn!(%err, "rejected session-bind@openssh.com request");
+                    AgentError::Failure
+                })?;
+                let host_key = bound.host_key_summary();
+                let is_forwarding = bound.is_forwarding;
+                debug!(
+                    %host_key,
+                    is_forwarding,
+                    hops = self.session_bindings.bindings().len(),
+                    "bound SSH session"
+                );
+                Ok(None)
+            }
+            QueryResponse::NAME => {
+                if !details.is_empty() {
+                    warn!(
+                        details_len = details.len(),
+                        "rejected query extension with non-empty payload"
+                    );
+                    return Err(AgentError::Failure);
+                }
+                let response = QueryResponse {
+                    extensions: vec![QueryResponse::NAME.to_owned(), SessionBind::NAME.to_owned()],
+                };
+                Ok(Some(Extension::new_message(response)?))
+            }
+            _ => Err(AgentError::ExtensionFailure),
+        }
     }
 }
 
@@ -177,8 +247,8 @@ fn format_credential(credential: &PublicCredential) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentError, Extension, Identity, ProtoError, PublicCredential, SignOutcome, SignRequest,
-        SshAgent, SshBackend, format_credential,
+        AgentError, Extension, Identity, MessageExtension, PublicCredential, QueryResponse,
+        SessionBind, SignOutcome, SignRequest, SshAgent, SshBackend, format_credential,
     };
     use crate::{
         ConnectionMode,
@@ -589,20 +659,90 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn extension_returns_unsupported_command() {
+    async fn unknown_extension_returns_extension_failure() {
         let mut agent = SshAgent::new(Vec::new(), IdleTracker::new(), default_pin_provider());
 
         let err = agent
             .extension(Extension {
-                name: "query".to_owned(),
+                name: "unknown@example.com".to_owned(),
                 details: vec![1, 2, 3].into(),
             })
             .await
             .unwrap_err();
 
-        assert!(matches!(
-            err,
-            AgentError::Proto(ProtoError::UnsupportedCommand { command: 27 })
-        ));
+        assert!(matches!(err, AgentError::ExtensionFailure));
+    }
+
+    #[tokio::test]
+    async fn query_extension_lists_supported_extensions() {
+        let mut agent = SshAgent::new(Vec::new(), IdleTracker::new(), default_pin_provider());
+
+        let resp = agent
+            .extension(Extension {
+                name: QueryResponse::NAME.to_owned(),
+                details: Vec::new().into(),
+            })
+            .await
+            .unwrap()
+            .expect("query must return an extension response");
+
+        let parsed: QueryResponse = resp
+            .parse_message()
+            .unwrap()
+            .expect("response must have query name");
+        assert_eq!(
+            parsed.extensions,
+            vec![QueryResponse::NAME, SessionBind::NAME]
+        );
+
+        let err = agent
+            .extension(Extension {
+                name: QueryResponse::NAME.to_owned(),
+                details: vec![0x01].into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AgentError::Failure));
+    }
+
+    #[tokio::test]
+    async fn session_bind_extension_binds_per_connection_only() {
+        use signature::Signer;
+        use ssh_agent_lib::ssh_key::private::Ed25519Keypair;
+
+        let mut agent = SshAgent::new(Vec::new(), IdleTracker::new(), default_pin_provider());
+        let keypair = Ed25519Keypair::from_seed(&[0x42; 32]);
+        let session_id = b"transport-session-id";
+        let bind = SessionBind {
+            host_key: KeyData::Ed25519(keypair.public),
+            session_id: session_id.to_vec(),
+            signature: keypair.sign(session_id),
+            is_forwarding: false,
+        };
+        let ext = Extension::new_message(bind).unwrap();
+
+        let resp = agent.extension(ext).await.unwrap();
+        assert!(resp.is_none(), "session-bind must return SSH_AGENT_SUCCESS");
+        assert!(agent.session_bindings().is_bound());
+        assert!(!agent.session_bindings().is_forwarding());
+        assert_eq!(agent.session_bindings().bindings().len(), 1);
+
+        // Cloning for a new connection must not inherit bindings.
+        let fresh_conn = agent.clone();
+        assert!(!fresh_conn.session_bindings().is_bound());
+
+        // Invalid signature returns SSH_AGENT_FAILURE.
+        let wrong_keypair = Ed25519Keypair::from_seed(&[0x99; 32]);
+        let bad_bind = SessionBind {
+            host_key: KeyData::Ed25519(wrong_keypair.public),
+            session_id: b"other-session".to_vec(),
+            signature: keypair.sign(b"other-session"),
+            is_forwarding: false,
+        };
+        let err = agent
+            .extension(Extension::new_message(bad_bind).unwrap())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AgentError::Failure));
     }
 }
