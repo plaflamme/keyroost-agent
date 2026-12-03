@@ -7,34 +7,36 @@
 let
   cfg = config.services.smith-agent;
   enabledSockets =
-    lib.optional cfg.ssh.enable "smithd-ssh.socket"
-    ++ lib.optional cfg.gpg.enable "smithd-gpg.socket";
+    lib.optional cfg.ssh.enable "smithd-ssh.socket" ++ lib.optional cfg.gpg.enable "smithd-gpg.socket";
 
-  verbosityFlag = {
-    off = "-q";
-    error = null;
-    warn = "-v";
-    info = "-vv";
-    debug = "-vvv";
-    trace = "-vvvv";
-  }.${cfg.logLevel};
+  verbosityFlag =
+    {
+      off = "-q";
+      error = null;
+      warn = "-v";
+      info = "-vv";
+      debug = "-vvv";
+      trace = "-vvvv";
+    }
+    .${cfg.logLevel};
 
-  agentArgs =
-    [ "${cfg.package}/bin/smithd" ]
-    ++ lib.optional (verbosityFlag != null) verbosityFlag
-    ++ lib.optional (cfg.gpg.version != null) "--gpg-version=${cfg.gpg.version}"
-    ++ lib.optional (cfg.reader != null) "--reader=${cfg.reader}"
-    ++ lib.optional (cfg.serial != null) "--serial=${toString cfg.serial}"
-    ++ lib.optional (cfg.applets != "auto") "--applet=${cfg.applets}"
-    ++ lib.optionals (cfg.pivSlots != null) (map (slot: "--piv-slot=${slot}") cfg.pivSlots)
-    ++ lib.optional (cfg.connection != "auto") "--connection=${cfg.connection}"
-    ++ lib.optional (cfg.idleTimeout != null) "--idle-timeout=${cfg.idleTimeout}"
-    ++ lib.optional (
-      cfg.pinentry.package != null
-    ) "--pinentry=${lib.getExe' cfg.pinentry.package cfg.pinentry.program}"
-    ++ lib.optional (cfg.pinCache.mode != "none") "--pin-cache=${cfg.pinCache.mode}"
-    ++ lib.optional (cfg.pinCache.ttl != null) "--pin-cache-ttl=${cfg.pinCache.ttl}"
-    ++ lib.optional (cfg.pinCache.maxTtl != null) "--pin-cache-max-ttl=${cfg.pinCache.maxTtl}";
+  agentArgs = [
+    "${cfg.package}/bin/smithd"
+  ]
+  ++ lib.optional (verbosityFlag != null) verbosityFlag
+  ++ lib.optional (cfg.gpg.version != null) "--gpg-version=${cfg.gpg.version}"
+  ++ lib.optional (cfg.reader != null) "--reader=${cfg.reader}"
+  ++ lib.optional (cfg.serial != null) "--serial=${toString cfg.serial}"
+  ++ lib.optional (cfg.applets != "auto") "--applet=${cfg.applets}"
+  ++ lib.optionals (cfg.pivSlots != null) (map (slot: "--piv-slot=${slot}") cfg.pivSlots)
+  ++ lib.optional (cfg.connection != "auto") "--connection=${cfg.connection}"
+  ++ lib.optional (cfg.idleTimeout != null) "--idle-timeout=${cfg.idleTimeout}"
+  ++ lib.optional (
+    cfg.pinentry.package != null
+  ) "--pinentry=${lib.getExe' cfg.pinentry.package cfg.pinentry.program}"
+  ++ lib.optional (cfg.pinCache.mode != "none") "--pin-cache=${cfg.pinCache.mode}"
+  ++ lib.optional (cfg.pinCache.ttl != null) "--pin-cache-ttl=${cfg.pinCache.ttl}"
+  ++ lib.optional (cfg.pinCache.maxTtl != null) "--pin-cache-max-ttl=${cfg.pinCache.maxTtl}";
 
   darwinSocketPath =
     socket: if lib.hasPrefix "/" socket then socket else "${config.home.homeDirectory}/${socket}";

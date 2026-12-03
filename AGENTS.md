@@ -27,6 +27,7 @@ Note: `[lints.clippy] pedantic = "warn"` is enabled in `Cargo.toml`.
 For Nix/module or end-to-end changes:
 
 ```bash
+nix fmt
 nix flake check -L
 nix build -L .#docs
 ```

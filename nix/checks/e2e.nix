@@ -33,7 +33,6 @@ let
         nodes = {
           host =
             {
-              config,
               lib,
               pkgs,
               ...
@@ -145,9 +144,7 @@ let
       };
     };
 in
-pkgs.lib.optionalAttrs (system == "x86_64-linux") (
-  builtins.listToAttrs (map mkCheck tests)
-)
+pkgs.lib.optionalAttrs (system == "x86_64-linux") (builtins.listToAttrs (map mkCheck tests))
 // pkgs.lib.optionalAttrs (system == "aarch64-darwin") {
   darwin-module = pkgs.linkFarm "darwin-e2e-systems" (
     (pkgs.lib.mapAttrsToList (name: cfg: {

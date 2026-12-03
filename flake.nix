@@ -122,6 +122,8 @@
           );
         in
         {
+          formatter = pkgs.nixfmt-tree;
+
           rust-project = {
             crates = {
               smith-agent = {
