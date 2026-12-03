@@ -592,7 +592,7 @@ fn encode_hex_upper(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use keyroost_openpgp::{
         AlgorithmAttributes, Curve, EccKind, KeyCrt, PublicKey, RsaAttributes, RsaImportFormat,
@@ -604,14 +604,15 @@ mod tests {
             GPG_ERR_INV_DATA, GPG_ERR_NO_DATA, GPG_ERR_NOT_IMPLEMENTED, GPG_ERR_SOURCE_GPGAGENT,
             GPG_ERR_UNKNOWN_COMMAND, gpg_err_make, percent_decode,
         },
-        card::{CardOperationOutcome, OpenPgpCardStatus, OpenPgpKeyInfo},
+        card::{OpenPgpCardStatus, OpenPgpKeyInfo},
         idle::IdleTracker,
-        pinentry::{DirectPinProvider, PinentryEnv, SystemPinentry},
+        pinentry::{DirectPinProvider, SystemPinentry},
         protocol::gpg::{
-            GpgCardBackend, GpgKeyCache,
+            GpgKeyCache,
             keygrip::{Keygrip, compute_keygrip},
             server::{DEFAULT_AGENT_VERSION, serve_connection},
             sexp::Sexp,
+            test_support::MockCard,
         },
     };
 
@@ -725,89 +726,6 @@ mod tests {
         (info, kg)
     }
 
-    struct MockScdState {
-        status: OpenPgpCardStatus,
-        keys: Vec<OpenPgpKeyInfo>,
-    }
-
-    #[derive(Clone)]
-    struct MockScdCard {
-        state: Arc<Mutex<MockScdState>>,
-    }
-
-    impl MockScdCard {
-        fn new(status: OpenPgpCardStatus, keys: Vec<OpenPgpKeyInfo>) -> Self {
-            Self {
-                state: Arc::new(Mutex::new(MockScdState { status, keys })),
-            }
-        }
-    }
-
-    impl GpgCardBackend for MockScdCard {
-        fn card_status(
-            &self,
-        ) -> impl std::future::Future<Output = Result<OpenPgpCardStatus, crate::Error>> + Send
-        {
-            let status = self.state.lock().unwrap().status.clone();
-            std::future::ready(Ok(status))
-        }
-
-        fn list_keys(
-            &self,
-            slots: &[KeyCrt],
-        ) -> impl std::future::Future<Output = Result<Vec<OpenPgpKeyInfo>, crate::Error>> + Send
-        {
-            let keys = self
-                .state
-                .lock()
-                .unwrap()
-                .keys
-                .iter()
-                .filter(|k| slots.contains(&k.slot))
-                .cloned()
-                .collect();
-            std::future::ready(Ok(keys))
-        }
-
-        fn sign_raw(
-            &self,
-            _slot: KeyCrt,
-            _expected_serial: u128,
-            _data: &[u8],
-            _prompt_desc: Option<&str>,
-            _prompt_env: Option<&PinentryEnv>,
-        ) -> impl std::future::Future<Output = Result<CardOperationOutcome<Vec<u8>>, crate::Error>> + Send
-        {
-            std::future::ready(Ok(CardOperationOutcome::NotFound))
-        }
-
-        fn decrypt_rsa(
-            &self,
-            _expected_serial: u128,
-            _cryptogram: &[u8],
-            _prompt_desc: Option<&str>,
-            _prompt_env: Option<&PinentryEnv>,
-        ) -> impl std::future::Future<Output = Result<CardOperationOutcome<Vec<u8>>, crate::Error>> + Send
-        {
-            std::future::ready(Ok(CardOperationOutcome::NotFound))
-        }
-
-        fn decrypt_ecdh(
-            &self,
-            _expected_serial: u128,
-            _ephemeral_point: &[u8],
-            _prompt_desc: Option<&str>,
-            _prompt_env: Option<&PinentryEnv>,
-        ) -> impl std::future::Future<Output = Result<CardOperationOutcome<Vec<u8>>, crate::Error>> + Send
-        {
-            std::future::ready(Ok(CardOperationOutcome::NotFound))
-        }
-
-        fn disconnect(&self) -> impl std::future::Future<Output = ()> + Send {
-            std::future::ready(())
-        }
-    }
-
     struct TestClient {
         reader: BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
         writer: tokio::io::WriteHalf<tokio::io::DuplexStream>,
@@ -845,7 +763,7 @@ mod tests {
     }
 
     async fn spawn_server(
-        card: MockScdCard,
+        card: MockCard,
         version: String,
     ) -> (TestClient, tokio::task::JoinHandle<()>) {
         let (client_stream, server_stream) = tokio::io::duplex(65536);
@@ -875,7 +793,7 @@ mod tests {
     #[tokio::test]
     async fn scd_getinfo_version_reports_configured_version() {
         let (mut client, handle) = spawn_server(
-            MockScdCard::new(default_status(), vec![]),
+            MockCard::with_status(default_status(), vec![]),
             "2.5.1".to_owned(),
         )
         .await;
@@ -914,7 +832,7 @@ mod tests {
 
     #[tokio::test]
     async fn scd_serialno_returns_aid_and_validates_application() {
-        let card = MockScdCard::new(default_status(), Vec::new());
+        let card = MockCard::with_status(default_status(), Vec::new());
         let (mut client, handle) = spawn_server(card, DEFAULT_AGENT_VERSION.to_owned()).await;
 
         let (status, data, term) = client.command("SCD SERIALNO").await;
@@ -942,7 +860,7 @@ mod tests {
 
     #[tokio::test]
     async fn scd_getinfo_supports_version_reader_list_and_app_list() {
-        let card = MockScdCard::new(default_status(), Vec::new());
+        let card = MockCard::with_status(default_status(), Vec::new());
         let (mut client, handle) = spawn_server(card, DEFAULT_AGENT_VERSION.to_owned()).await;
 
         let (_, data, term) = client.command("SCD GETINFO version").await;
@@ -969,7 +887,7 @@ mod tests {
     async fn scd_learn_emits_full_card_metadata_and_keypairinfo_mode() {
         let (sig_key, sig_kg) = ed25519_key_info(KeyCrt::Sign);
         let (dec_key, dec_kg) = cv25519_key_info(KeyCrt::Decrypt);
-        let card = MockScdCard::new(default_status(), vec![sig_key, dec_key]);
+        let card = MockCard::with_status(default_status(), vec![sig_key, dec_key]);
         let (mut client, handle) = spawn_server(card, DEFAULT_AGENT_VERSION.to_owned()).await;
 
         let (status, data, term) = client.command("SCD LEARN --force").await;
@@ -1012,7 +930,7 @@ mod tests {
         let (rsa_key, _) = rsa_key_info(KeyCrt::Sign);
         let (cv_key, _) = cv25519_key_info(KeyCrt::Decrypt);
         let (ed_key, _) = ed25519_key_info(KeyCrt::Auth);
-        let card = MockScdCard::new(default_status(), vec![rsa_key, cv_key, ed_key]);
+        let card = MockCard::with_status(default_status(), vec![rsa_key, cv_key, ed_key]);
         let (mut client, handle) = spawn_server(card, DEFAULT_AGENT_VERSION.to_owned()).await;
 
         // RSA (MSB 0xA5 gets leading 0x00 in STD MPI form)
@@ -1099,7 +1017,7 @@ mod tests {
     #[tokio::test]
     async fn scd_readkey_returns_canonical_sexp_for_ecdsa_and_handles_empty_slot() {
         let (ecdsa_key, _) = ecdsa_p256_key_info(KeyCrt::Sign);
-        let card = MockScdCard::new(default_status(), vec![ecdsa_key]);
+        let card = MockCard::with_status(default_status(), vec![ecdsa_key]);
         let (mut client, handle) = spawn_server(card, DEFAULT_AGENT_VERSION.to_owned()).await;
 
         let (_, data, term) = client.command("SCD READKEY OPENPGP.1").await;
@@ -1133,7 +1051,7 @@ mod tests {
 
     #[tokio::test]
     async fn scd_getattr_supports_status_attributes_and_handles_missing() {
-        let card = MockScdCard::new(default_status(), Vec::new());
+        let card = MockCard::with_status(default_status(), Vec::new());
         let (mut client, handle) = spawn_server(card, DEFAULT_AGENT_VERSION.to_owned()).await;
 
         let (status, _, term) = client.command("SCD GETATTR KEY-FPR").await;
@@ -1193,7 +1111,7 @@ mod tests {
         // Missing SIG-COUNTER -> GPG_ERR_NO_DATA
         let mut status_no_cnt = default_status();
         status_no_cnt.signature_count = None;
-        let card2 = MockScdCard::new(status_no_cnt, Vec::new());
+        let card2 = MockCard::with_status(status_no_cnt, Vec::new());
         let (mut client2, handle2) = spawn_server(card2, DEFAULT_AGENT_VERSION.to_owned()).await;
 
         let (_, _, term) = client2.command("SCD GETATTR SIG-COUNTER").await;
@@ -1206,7 +1124,7 @@ mod tests {
 
     #[tokio::test]
     async fn scd_rejects_mutating_commands_and_allows_nop_restart_bye() {
-        let card = MockScdCard::new(default_status(), Vec::new());
+        let card = MockCard::with_status(default_status(), Vec::new());
         let (mut client, handle) = spawn_server(card, DEFAULT_AGENT_VERSION.to_owned()).await;
 
         for cmd in ["SCD NOP", "SCD RESTART", "SCD BYE"] {
