@@ -10,7 +10,7 @@ use ssh_agent_lib::secrecy::{ExposeSecret, SecretBox};
 use tokio::sync::Notify;
 use zeroize::Zeroizing;
 
-use self::sealed::{SealError, SealKey, SealedPin};
+use self::sealed::{LockedPrekey, SealError, SealedPin};
 use crate::{
     idle::AbortOnDrop,
     pinentry::{Applet, PinPromptOptions, PinProvider, PinRequest, PinVerifyResult, Pinentry},
@@ -40,7 +40,7 @@ impl PinCacheEntry {
 struct PinCacheInner {
     ttl: Duration,
     max_ttl: Option<Duration>,
-    seal_key: Option<SealKey>,
+    prekey: Option<LockedPrekey>,
     entries: HashMap<PinCacheKey, PinCacheEntry>,
 }
 
@@ -49,9 +49,9 @@ impl PinCacheInner {
         now >= entry.effective_expiry(self.max_ttl)
     }
 
-    fn drop_seal_key_if_empty(&mut self) {
+    fn drop_prekey_if_empty(&mut self) {
         if self.entries.is_empty() {
-            self.seal_key = None;
+            self.prekey = None;
         }
     }
 }
@@ -68,7 +68,7 @@ impl PinCache {
             inner: Arc::new(Mutex::new(PinCacheInner {
                 ttl,
                 max_ttl: max_ttl.filter(|d| !d.is_zero()),
-                seal_key: None,
+                prekey: None,
                 entries: HashMap::new(),
             })),
             notify: Arc::new(Notify::new()),
@@ -95,7 +95,7 @@ impl PinCache {
                 .remove(&PinCacheKey { applet, serial })
                 .is_some();
             if removed {
-                inner.drop_seal_key_if_empty();
+                inner.drop_prekey_if_empty();
             }
             removed
         };
@@ -109,7 +109,7 @@ impl PinCache {
             let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             let had_entries = !inner.entries.is_empty();
             inner.entries.clear();
-            inner.drop_seal_key_if_empty();
+            inner.drop_prekey_if_empty();
             had_entries
         };
         if had_entries {
@@ -136,21 +136,18 @@ impl PinCache {
                 .is_some_and(|entry| inner.is_expired(entry, now));
             if expired {
                 inner.entries.remove(&key);
-                inner.drop_seal_key_if_empty();
+                inner.drop_prekey_if_empty();
                 (None, true, false)
             } else if inner.entries.contains_key(&key) {
-                let unsealed = inner.seal_key.as_ref().and_then(|seal_key| {
-                    inner
-                        .entries
-                        .get(&key)?
-                        .pin
-                        .unseal(seal_key, applet, serial)
-                });
+                let unsealed = inner
+                    .prekey
+                    .as_ref()
+                    .and_then(|prekey| inner.entries.get(&key)?.pin.unseal(prekey, applet, serial));
                 if let Some(pin) = unsealed {
                     (Some(pin), false, false)
                 } else {
                     inner.entries.remove(&key);
-                    inner.drop_seal_key_if_empty();
+                    inner.drop_prekey_if_empty();
                     (None, true, true)
                 }
             } else {
@@ -182,7 +179,7 @@ impl PinCache {
                     let max_expiry = entry.created_at + max_ttl;
                     if now >= max_expiry {
                         inner.entries.remove(&key);
-                        inner.drop_seal_key_if_empty();
+                        inner.drop_prekey_if_empty();
                     } else {
                         entry.expires_at = (now + ttl).min(max_expiry);
                     }
@@ -203,16 +200,16 @@ impl PinCache {
         let key = PinCacheKey { applet, serial };
         let (should_notify, seal_err) = {
             let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            let seal_key_res = match inner.seal_key.as_ref() {
-                Some(seal_key) => Ok(seal_key),
-                None => match SealKey::generate() {
-                    Ok(seal_key) => Ok(&*inner.seal_key.insert(seal_key)),
+            let prekey_res = match inner.prekey.as_ref() {
+                Some(prekey) => Ok(prekey),
+                None => match LockedPrekey::generate() {
+                    Ok(prekey) => Ok(&*inner.prekey.insert(prekey)),
                     Err(err) => Err(SealError::Random(err)),
                 },
             };
 
-            let sealed_res = seal_key_res.and_then(|seal_key| {
-                SealedPin::seal(seal_key, applet, serial, pin.expose_secret().as_bytes())
+            let sealed_res = prekey_res.and_then(|prekey| {
+                SealedPin::seal(prekey, applet, serial, pin.expose_secret().as_bytes())
             });
             drop(pin);
 
@@ -235,7 +232,7 @@ impl PinCache {
                 }
                 Err(err) => {
                     let removed = inner.entries.remove(&key).is_some();
-                    inner.drop_seal_key_if_empty();
+                    inner.drop_prekey_if_empty();
                     (removed, Some(err))
                 }
             }
@@ -266,7 +263,7 @@ impl PinCache {
             .retain(|_, entry| now < entry.effective_expiry(max_ttl));
         let evicted = before - inner.entries.len();
         if evicted > 0 {
-            inner.drop_seal_key_if_empty();
+            inner.drop_prekey_if_empty();
             tracing::debug!(
                 evicted,
                 remaining = inner.entries.len(),
@@ -1057,12 +1054,12 @@ mod tests {
         assert_eq!(provider.entry_count(), 1);
     }
 
-    fn has_seal_key(cache: &PinCache) -> bool {
+    fn has_prekey(cache: &PinCache) -> bool {
         cache
             .inner
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .seal_key
+            .prekey
             .is_some()
     }
 
@@ -1103,42 +1100,46 @@ mod tests {
     }
 
     #[test]
-    fn seal_key_lifecycle_across_all_eviction_and_expiry_paths() {
+    fn prekey_lifecycle_across_all_eviction_and_expiry_paths() {
         let cache = PinCache::new(Duration::from_secs(60), Some(Duration::from_secs(100)));
         let t0 = Instant::now();
 
-        // Newly created cache has no seal key.
-        assert!(!has_seal_key(&cache));
+        // Newly created cache has no prekey.
+        assert!(!has_prekey(&cache));
 
-        // First insert allocates seal key; evicting non-last entry keeps it; evicting last drops it.
+        // First insert allocates prekey; evicting non-last entry keeps it; evicting last drops it.
         cache.insert_at(Applet::Piv, 1, secret("pin1"), t0);
-        assert!(has_seal_key(&cache));
-        let probe = {
-            let inner = cache.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            let first_key = inner.seal_key.as_ref().expect("seal key should be present");
-            SealedPin::seal(first_key, Applet::Piv, 999, b"probe").expect("probe seal")
-        };
+        assert!(has_prekey(&cache));
+        let first_key = *cache
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .prekey
+            .as_ref()
+            .expect("prekey should be present")
+            .derive_key();
 
         cache.insert_at(Applet::Piv, 2, secret("pin2"), t0);
         cache.evict(Applet::Piv, 1);
-        assert!(has_seal_key(&cache));
+        assert!(has_prekey(&cache));
         cache.evict(Applet::Piv, 2);
-        assert!(!has_seal_key(&cache));
+        assert!(!has_prekey(&cache));
 
-        // Re-inserting after cache becomes empty creates a new seal key and round-trips properly.
+        // Re-inserting after cache becomes empty creates a new prekey and round-trips properly.
         cache.insert_at(Applet::OpenPgp, 10, secret("pin-new"), t0);
-        assert!(has_seal_key(&cache));
-        {
-            let inner = cache.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            let second_key = inner
-                .seal_key
-                .as_ref()
-                .expect("new seal key should be allocated");
-            assert!(
-                probe.unseal(second_key, Applet::Piv, 999).is_none(),
-                "re-inserting after empty cache must allocate a fresh seal key"
-            );
-        }
+        assert!(has_prekey(&cache));
+        let second_key = *cache
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .prekey
+            .as_ref()
+            .expect("new prekey should be allocated")
+            .derive_key();
+        assert_ne!(
+            first_key, second_key,
+            "re-inserting after empty cache must allocate a fresh prekey"
+        );
         assert_eq!(
             cache
                 .get_at(Applet::OpenPgp, 10, t0)
@@ -1147,49 +1148,49 @@ mod tests {
             Some(b"pin-new".as_slice())
         );
 
-        // clear() drops seal key.
+        // clear() drops prekey.
         cache.clear();
-        assert!(!has_seal_key(&cache));
+        assert!(!has_prekey(&cache));
 
-        // evict_expired_at expiring the last entry drops seal key.
+        // evict_expired_at expiring the last entry drops prekey.
         cache.insert_at(Applet::Piv, 3, secret("pin3"), t0);
-        assert!(has_seal_key(&cache));
+        assert!(has_prekey(&cache));
         assert_eq!(cache.evict_expired_at(t0 + Duration::from_secs(60)), None);
         assert_eq!(entry_count(&cache), 0);
-        assert!(!has_seal_key(&cache));
+        assert!(!has_prekey(&cache));
 
-        // Lazy expiry during get_at removing the last entry drops seal key.
+        // Lazy expiry during get_at removing the last entry drops prekey.
         cache.insert_at(Applet::Piv, 4, secret("pin4"), t0);
-        assert!(has_seal_key(&cache));
+        assert!(has_prekey(&cache));
         assert!(
             cache
                 .get_at(Applet::Piv, 4, t0 + Duration::from_secs(60))
                 .is_none()
         );
         assert_eq!(entry_count(&cache), 0);
-        assert!(!has_seal_key(&cache));
+        assert!(!has_prekey(&cache));
 
-        // Lazy expiry during touch_at past max_ttl removing the last entry drops seal key.
+        // Lazy expiry during touch_at past max_ttl removing the last entry drops prekey.
         cache.insert_at(Applet::Piv, 5, secret("pin5"), t0);
-        assert!(has_seal_key(&cache));
+        assert!(has_prekey(&cache));
         cache.touch_at(Applet::Piv, 5, t0 + Duration::from_secs(100));
         assert_eq!(entry_count(&cache), 0);
-        assert!(!has_seal_key(&cache));
+        assert!(!has_prekey(&cache));
 
-        // Failed insert (oversized PIN) skips caching and drops seal key if cache is empty.
+        // Failed insert (oversized PIN) skips caching and drops prekey if cache is empty.
         let oversized = "x".repeat(usize::from(u16::MAX) + 1);
         cache.insert_at(Applet::Piv, 6, secret(&oversized), t0);
         assert_eq!(entry_count(&cache), 0);
-        assert!(!has_seal_key(&cache));
+        assert!(!has_prekey(&cache));
     }
 
     #[test]
-    fn tampered_ciphertext_returns_none_evicts_entry_and_drops_seal_key_when_empty() {
+    fn tampered_ciphertext_returns_none_evicts_entry_and_drops_prekey_when_empty() {
         let cache = PinCache::new(Duration::from_secs(60), None);
         let t0 = Instant::now();
         cache.insert_at(Applet::Piv, 1, secret("123456"), t0);
         cache.insert_at(Applet::Piv, 2, secret("654321"), t0);
-        assert!(has_seal_key(&cache));
+        assert!(has_prekey(&cache));
 
         // Tamper with entry 1's ciphertext while entry 2 remains intact.
         {
@@ -1207,7 +1208,7 @@ mod tests {
         assert!(cache.get_at(Applet::Piv, 1, t0).is_none());
         assert!(!has_raw_entry(&cache, Applet::Piv, 1));
         assert_eq!(entry_count(&cache), 1);
-        assert!(has_seal_key(&cache));
+        assert!(has_prekey(&cache));
 
         // Entry 2 is unaffected and still unseals cleanly.
         assert_eq!(
@@ -1218,7 +1219,7 @@ mod tests {
             Some(b"654321".as_slice())
         );
 
-        // Now tamper with the last remaining entry (entry 2) and verify seal key is dropped.
+        // Now tamper with the last remaining entry (entry 2) and verify prekey is dropped.
         {
             let mut inner = cache.inner.lock().unwrap_or_else(PoisonError::into_inner);
             let entry = inner
@@ -1233,6 +1234,6 @@ mod tests {
 
         assert!(cache.get_at(Applet::Piv, 2, t0).is_none());
         assert_eq!(entry_count(&cache), 0);
-        assert!(!has_seal_key(&cache));
+        assert!(!has_prekey(&cache));
     }
 }
