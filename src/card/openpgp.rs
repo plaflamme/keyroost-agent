@@ -1,17 +1,16 @@
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 use keyroost_openpgp::{self as pgp, AlgorithmAttributes, KeyCrt, PW1_OTHER, PW1_SIGN, PublicKey};
 use keyroost_transport::{OpenPgpSession, OpenPgpStatus, TransportError};
-use tokio::sync::oneshot;
 
 use crate::{
     ConnectionMode,
     card::{
         CardFilter, CardOperationOutcome,
-        discovery::{ReaderDiscovery, SerialReaderMap, SystemReaderDiscovery},
-        pool::{ReaderPool, route_by_serial},
+        discovery::{ReaderDiscovery, SystemReaderDiscovery},
+        executor::{CardDriver, CardExecutor},
         worker::{
-            PersistentWorker, WorkerReply, WorkerRequest, reply_and_check_fatal, run_worker,
+            TransactionExit, WorkerMessage, WorkerReply, WorkerRequest, reply_and_check_fatal,
             serve_in_transaction,
         },
     },
@@ -177,8 +176,6 @@ impl WorkerRequest<crate::Error> for OpenPgpRequest {
     }
 }
 
-type OpenPgpWorker = PersistentWorker<OpenPgpRequest>;
-
 type BoxedOpenPgpSession = Box<dyn OpenPgpSlotSession + Send>;
 
 trait OpenPgpSessionOpener: Send + Sync {
@@ -295,19 +292,63 @@ fn is_openpgp_skippable_error(err: &crate::Error) -> bool {
     )
 }
 
-#[derive(Clone)]
-enum OpenPgpBackend {
-    Ephemeral,
-    Persistent(ReaderPool<OpenPgpWorker>),
+struct OpenPgpDriver {
+    pin_provider: Arc<dyn PinProvider>,
+    opener: Arc<dyn OpenPgpSessionOpener>,
+}
+
+impl CardDriver for OpenPgpDriver {
+    type Request = OpenPgpRequest;
+
+    const LABEL: &'static str = "OpenPGP";
+    const WORKER_THREAD_NAME: &'static str = "smithd-openpgp-worker";
+
+    fn list_readers(&self) -> Result<Vec<String>, crate::Error> {
+        self.opener.list_readers()
+    }
+
+    fn is_skippable_error(&self, err: &crate::Error) -> bool {
+        is_openpgp_skippable_error(err)
+    }
+
+    fn run_ephemeral(&self, reader: &str, req: Self::Request) {
+        match self.opener.open(reader) {
+            Ok((mut session, status)) => {
+                let _ = execute_openpgp_request(
+                    session.as_mut(),
+                    &status,
+                    self.pin_provider.as_ref(),
+                    req,
+                );
+            }
+            Err(err) => req.fail(err),
+        }
+    }
+
+    fn run_persistent_transaction(
+        &self,
+        reader: &str,
+        pending: &mut Option<Self::Request>,
+        rx: &mpsc::Receiver<WorkerMessage<Self::Request>>,
+    ) -> Result<TransactionExit, crate::Error> {
+        let (mut session, status) = self.opener.open(reader)?;
+        let first_req = pending
+            .take()
+            .expect("pending request present when entering transaction");
+        Ok(serve_in_transaction(
+            first_req,
+            rx,
+            |req| {
+                execute_openpgp_request(session.as_mut(), &status, self.pin_provider.as_ref(), req)
+            },
+            Self::LABEL,
+        ))
+    }
 }
 
 #[derive(Clone)]
 pub(crate) struct OpenPgpCard {
-    filter: CardFilter,
-    pin_provider: Arc<dyn PinProvider>,
-    backend: OpenPgpBackend,
-    serial_map: SerialReaderMap,
-    opener: Arc<dyn OpenPgpSessionOpener>,
+    executor: CardExecutor<OpenPgpDriver>,
 }
 
 impl OpenPgpCard {
@@ -330,36 +371,17 @@ impl OpenPgpCard {
         connection_mode: ConnectionMode,
         opener: Arc<dyn OpenPgpSessionOpener>,
     ) -> Self {
-        let backend = match connection_mode {
-            ConnectionMode::Ephemeral => OpenPgpBackend::Ephemeral,
-            ConnectionMode::Persistent => OpenPgpBackend::Persistent(ReaderPool::new()),
-        };
-
-        Self {
-            filter,
+        let driver = OpenPgpDriver {
             pin_provider,
-            backend,
-            serial_map: SerialReaderMap::new(),
             opener,
+        };
+        Self {
+            executor: CardExecutor::new(filter, driver, connection_mode),
         }
     }
 
     pub(crate) async fn disconnect(&self) {
-        self.serial_map.clear();
-        if let OpenPgpBackend::Persistent(pool) = &self.backend {
-            for worker in pool.take_all() {
-                worker.disconnect().await;
-            }
-        }
-    }
-
-    async fn disconnect_reader(&self, reader: &str) {
-        self.serial_map.invalidate_reader(reader);
-        if let OpenPgpBackend::Persistent(pool) = &self.backend
-            && let Some(worker) = pool.take(reader)
-        {
-            worker.disconnect().await;
-        }
+        self.executor.disconnect().await;
     }
 
     fn list_keys_ephemeral_on_reader(
@@ -431,147 +453,17 @@ impl OpenPgpCard {
         Self::list_keys_ephemeral(filter, slots).map(|keys| !keys.is_empty())
     }
 
-    async fn matching_readers(&self) -> Result<Vec<String>, crate::Error> {
-        let opener = Arc::clone(&self.opener);
-        let filter = self.filter.clone();
-        tokio::task::spawn_blocking(move || {
-            let readers = opener.list_readers()?;
-            Ok(readers
-                .into_iter()
-                .filter(|name| filter.matches_reader(name))
-                .collect())
-        })
-        .await
-        .map_err(|err| crate::Error::Other(Box::new(err)))?
-    }
-
-    async fn execute_on_reader<R>(
-        &self,
-        reader: &str,
-        build_req: impl FnOnce(oneshot::Sender<Result<R, crate::Error>>) -> OpenPgpRequest,
-    ) -> Result<R, crate::Error>
-    where
-        R: Send + 'static,
-    {
-        match &self.backend {
-            OpenPgpBackend::Ephemeral => {
-                let (reply_tx, reply_rx) = oneshot::channel();
-                let req = build_req(reply_tx);
-                let opener = Arc::clone(&self.opener);
-                let pin_provider = Arc::clone(&self.pin_provider);
-                let reader = reader.to_owned();
-                tokio::task::spawn_blocking(move || match opener.open(&reader) {
-                    Ok((mut session, status)) => {
-                        let _ = execute_openpgp_request(
-                            session.as_mut(),
-                            &status,
-                            pin_provider.as_ref(),
-                            req,
-                        );
-                    }
-                    Err(err) => req.fail(err),
-                })
-                .await
-                .map_err(|err| crate::Error::Other(Box::new(err)))?;
-                reply_rx.await.map_err(|_| {
-                    crate::Error::Other("OpenPGP ephemeral task dropped reply".into())
-                })?
-            }
-            OpenPgpBackend::Persistent(pool) => {
-                let worker = pool.get_or_insert_with(reader, PersistentWorker::new);
-                self.send_persistent(reader, &worker, build_req).await
-            }
-        }
-    }
-
-    async fn send_persistent<R>(
-        &self,
-        reader: &str,
-        worker: &OpenPgpWorker,
-        build_req: impl FnOnce(oneshot::Sender<Result<R, crate::Error>>) -> OpenPgpRequest,
-    ) -> Result<R, crate::Error> {
-        let reader = reader.to_owned();
-        let pin_provider = Arc::clone(&self.pin_provider);
-        let opener = Arc::clone(&self.opener);
-        worker
-            .call(
-                build_req,
-                move |rx| {
-                    if let Err(err) = std::thread::Builder::new()
-                        .name("smithd-openpgp-worker".to_owned())
-                        .spawn(move || {
-                            run_worker(&rx, "OpenPGP", |pending, rx| {
-                                let (mut session, status) = opener.open(&reader)?;
-                                let first_req = pending
-                                    .take()
-                                    .expect("pending request present when entering transaction");
-                                Ok(serve_in_transaction(
-                                    first_req,
-                                    rx,
-                                    |req| {
-                                        execute_openpgp_request(
-                                            session.as_mut(),
-                                            &status,
-                                            pin_provider.as_ref(),
-                                            req,
-                                        )
-                                    },
-                                    "OpenPGP",
-                                ))
-                            });
-                        })
-                    {
-                        tracing::error!(%err, "failed to spawn OpenPGP worker thread");
-                    }
-                },
-                |msg| crate::Error::Other(msg.into()),
-            )
-            .await
-    }
-
-    async fn run_card_op<F>(
-        &self,
-        expected_serial: Option<u128>,
-        build_req: F,
-    ) -> Result<CardOperationOutcome<Vec<u8>>, crate::Error>
-    where
-        F: Fn(
-            Option<u128>,
-            oneshot::Sender<Result<(u128, CardOperationOutcome<Vec<u8>>), crate::Error>>,
-        ) -> OpenPgpRequest,
-    {
-        let Ok(effective_serial) = self.filter.resolve_expected_serial(expected_serial) else {
-            return Ok(CardOperationOutcome::NotFound);
-        };
-        route_by_serial(
-            &self.serial_map,
-            effective_serial,
-            is_openpgp_skippable_error,
-            || self.matching_readers(),
-            |reader| {
-                let build_req = &build_req;
-                async move {
-                    self.execute_on_reader(&reader, |reply| build_req(effective_serial, reply))
-                        .await
-                }
-            },
-            |reader| async move {
-                self.disconnect_reader(&reader).await;
-            },
-        )
-        .await
-    }
-
     pub(crate) async fn card_status(&self) -> Result<OpenPgpCardStatus, crate::Error> {
-        let readers = self.matching_readers().await?;
+        let readers = self.executor.matching_readers().await?;
         for reader in readers {
             match self
+                .executor
                 .execute_on_reader(&reader, |reply| OpenPgpRequest::CardStatus { reply })
                 .await
             {
                 Ok(status) => {
-                    self.serial_map.record(status.full_serial, &reader);
-                    if self.filter.matches_serial(status.full_serial) {
+                    self.executor.record_serial(status.full_serial, &reader);
+                    if self.executor.filter().matches_serial(status.full_serial) {
                         return Ok(status);
                     }
                 }
@@ -581,7 +473,7 @@ impl OpenPgpCard {
                         "skipping reader during OpenPGP status lookup: {err}"
                     );
                     if err.is_transport_error() {
-                        self.disconnect_reader(&reader).await;
+                        self.executor.disconnect_reader(&reader).await;
                     }
                 }
                 Err(err) => return Err(err),
@@ -594,45 +486,16 @@ impl OpenPgpCard {
         &self,
         slots: &[KeyCrt],
     ) -> Result<Vec<OpenPgpKeyInfo>, crate::Error> {
-        let mode = match self.backend {
-            OpenPgpBackend::Ephemeral => ConnectionMode::Ephemeral,
-            OpenPgpBackend::Persistent(_) => ConnectionMode::Persistent,
-        };
-        tracing::debug!(connection_mode = ?mode, "requesting OpenPGP keys");
-        let readers = self.matching_readers().await?;
-        let mut all_keys = Vec::new();
-        for reader in readers {
-            match self
-                .execute_on_reader(&reader, |reply| OpenPgpRequest::ListKeys {
-                    slots: slots.to_vec(),
-                    reply,
-                })
-                .await
-            {
-                Ok((serial, keys)) => {
-                    self.serial_map.record(serial, &reader);
-                    if self.filter.matches_serial(serial) {
-                        all_keys.extend(keys);
-                    }
-                }
-                Err(err) if is_openpgp_skippable_error(&err) => {
-                    tracing::debug!(
-                        reader = %reader,
-                        "skipping reader during OpenPGP key scan: {err}"
-                    );
-                    if err.is_transport_error() {
-                        self.disconnect_reader(&reader).await;
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!(
-                        reader = %reader,
-                        "failed to list OpenPGP keys on reader: {err}"
-                    );
-                }
-            }
-        }
-        Ok(all_keys)
+        tracing::debug!(
+            connection_mode = ?self.executor.connection_mode(),
+            "requesting OpenPGP keys"
+        );
+        self.executor
+            .scan_readers(|reply| OpenPgpRequest::ListKeys {
+                slots: slots.to_vec(),
+                reply,
+            })
+            .await
     }
 
     pub(crate) async fn sign_raw(
@@ -643,15 +506,16 @@ impl OpenPgpCard {
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
     ) -> Result<CardOperationOutcome<Vec<u8>>, crate::Error> {
-        self.run_card_op(expected_serial, |expected, reply| OpenPgpRequest::SignRaw {
-            slot,
-            expected_serial: expected,
-            data: data.to_vec(),
-            prompt_desc: prompt_desc.map(ToOwned::to_owned),
-            prompt_env: prompt_env.cloned().map(Box::new),
-            reply,
-        })
-        .await
+        self.executor
+            .route_operation(expected_serial, |expected, reply| OpenPgpRequest::SignRaw {
+                slot,
+                expected_serial: expected,
+                data: data.to_vec(),
+                prompt_desc: prompt_desc.map(ToOwned::to_owned),
+                prompt_env: prompt_env.cloned().map(Box::new),
+                reply,
+            })
+            .await
     }
 
     pub(crate) async fn decrypt_rsa(
@@ -661,16 +525,17 @@ impl OpenPgpCard {
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
     ) -> Result<CardOperationOutcome<Vec<u8>>, crate::Error> {
-        self.run_card_op(expected_serial, |expected, reply| {
-            OpenPgpRequest::DecryptRsa {
-                expected_serial: expected,
-                cryptogram: cryptogram.to_vec(),
-                prompt_desc: prompt_desc.map(ToOwned::to_owned),
-                prompt_env: prompt_env.cloned().map(Box::new),
-                reply,
-            }
-        })
-        .await
+        self.executor
+            .route_operation(expected_serial, |expected, reply| {
+                OpenPgpRequest::DecryptRsa {
+                    expected_serial: expected,
+                    cryptogram: cryptogram.to_vec(),
+                    prompt_desc: prompt_desc.map(ToOwned::to_owned),
+                    prompt_env: prompt_env.cloned().map(Box::new),
+                    reply,
+                }
+            })
+            .await
     }
 
     pub(crate) async fn decrypt_ecdh(
@@ -680,16 +545,17 @@ impl OpenPgpCard {
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
     ) -> Result<CardOperationOutcome<Vec<u8>>, crate::Error> {
-        self.run_card_op(expected_serial, |expected, reply| {
-            OpenPgpRequest::DecryptEcdh {
-                expected_serial: expected,
-                ephemeral_point: ephemeral_point.to_vec(),
-                prompt_desc: prompt_desc.map(ToOwned::to_owned),
-                prompt_env: prompt_env.cloned().map(Box::new),
-                reply,
-            }
-        })
-        .await
+        self.executor
+            .route_operation(expected_serial, |expected, reply| {
+                OpenPgpRequest::DecryptEcdh {
+                    expected_serial: expected,
+                    ephemeral_point: ephemeral_point.to_vec(),
+                    prompt_desc: prompt_desc.map(ToOwned::to_owned),
+                    prompt_env: prompt_env.cloned().map(Box::new),
+                    reply,
+                }
+            })
+            .await
     }
 }
 
@@ -2202,7 +2068,7 @@ mod tests {
             vec![("Yubico YubiKey CCID 02 00".to_owned(), 0x2002)]
         );
         assert_eq!(
-            card.serial_map.get(0x2002).as_deref(),
+            card.executor.serial_map().get(0x2002).as_deref(),
             Some("Yubico YubiKey CCID 02 00")
         );
     }
@@ -2287,8 +2153,8 @@ mod tests {
 
         // Disconnect tears down both persistent sessions and clears the serial map.
         card.disconnect().await;
-        assert_eq!(card.serial_map.get(0x1001), None);
-        assert_eq!(card.serial_map.get(0x2002), None);
+        assert_eq!(card.executor.serial_map().get(0x1001), None);
+        assert_eq!(card.executor.serial_map().get(0x2002), None);
 
         // Next list_keys opens fresh persistent sessions on both readers.
         let _ = card.list_keys(&[KeyCrt::Auth]).await.unwrap();

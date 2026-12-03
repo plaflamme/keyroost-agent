@@ -1,19 +1,18 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
 use keyroost_piv::{KeyAlg, PinPolicy, PublicKey, Slot, fingerprint::AppletFingerprint};
 use keyroost_transport::{PivSession, PivSessionState, PivStatus, TransportError};
-use tokio::sync::oneshot;
 
 use crate::{
     ConnectionMode,
     card::{
         CardFilter, CardOperationOutcome,
-        discovery::{ReaderDiscovery, SerialReaderMap, SystemReaderDiscovery},
-        pool::{ReaderPool, route_by_serial},
+        discovery::{ReaderDiscovery, SystemReaderDiscovery},
+        executor::{CardDriver, CardExecutor},
         worker::{
-            PersistentWorker, TransactionExit, WorkerReply, WorkerRequest, reply_and_check_fatal,
-            run_worker, serve_in_transaction,
+            TransactionExit, WorkerMessage, WorkerReply, WorkerRequest, reply_and_check_fatal,
+            serve_in_transaction,
         },
     },
     pinentry::{Applet, PinProvider, PinRequest, PinVerifyResult, PinentryEnv},
@@ -116,14 +115,6 @@ impl WorkerRequest<crate::Error> for PivRequest {
             }
         }
     }
-}
-
-type PivWorker = PersistentWorker<PivRequest>;
-
-#[derive(Clone)]
-enum PivBackend {
-    Ephemeral,
-    Persistent(ReaderPool<PivWorker>),
 }
 
 trait PivSessionOpener: Send + Sync {
@@ -231,13 +222,68 @@ impl PivSessionOpener for SystemPivOpener {
     }
 }
 
+struct PivDriver {
+    config: PivConfig,
+    opener: Arc<dyn PivSessionOpener>,
+}
+
+impl CardDriver for PivDriver {
+    type Request = PivRequest;
+
+    const LABEL: &'static str = "PIV";
+    const WORKER_THREAD_NAME: &'static str = "smithd-piv-worker";
+
+    fn list_readers(&self) -> Result<Vec<String>, crate::Error> {
+        self.opener.list_readers()
+    }
+
+    fn is_skippable_error(&self, err: &crate::Error) -> bool {
+        is_piv_skippable_error(err)
+    }
+
+    fn run_ephemeral(&self, reader: &str, req: Self::Request) {
+        let mut req = Some(req);
+        if let Err(err) =
+            self.opener
+                .with_session_transaction(reader, &mut |session, mut serial| {
+                    let req = req.take().expect("ephemeral request executed once");
+                    let _ = execute_piv_request(session, &mut serial, &self.config, req);
+                    Ok(TransactionExit::Closed)
+                })
+            && let Some(req) = req.take()
+        {
+            req.fail(err);
+        }
+    }
+
+    fn run_persistent_transaction(
+        &self,
+        reader: &str,
+        pending: &mut Option<Self::Request>,
+        rx: &mpsc::Receiver<WorkerMessage<Self::Request>>,
+    ) -> Result<TransactionExit, crate::Error> {
+        self.opener
+            .with_session_transaction(reader, &mut |session, mut serial| {
+                let first_req = pending
+                    .take()
+                    .expect("pending request present when entering transaction");
+                Ok(serve_in_transaction(
+                    first_req,
+                    rx,
+                    |req| execute_piv_request(session, &mut serial, &self.config, req),
+                    Self::LABEL,
+                ))
+            })
+    }
+
+    fn on_disconnect_all(&self) {
+        self.opener.clear_session_states();
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct PivCard {
-    filter: CardFilter,
-    config: PivConfig,
-    backend: PivBackend,
-    serial_map: SerialReaderMap,
-    opener: Arc<dyn PivSessionOpener>,
+    executor: CardExecutor<PivDriver>,
 }
 
 fn with_piv_transaction<R>(
@@ -442,31 +488,21 @@ impl PivCard {
             None => default_slots(),
         };
 
-        let backend = match connection_mode {
-            ConnectionMode::Ephemeral => PivBackend::Ephemeral,
-            ConnectionMode::Persistent => PivBackend::Persistent(ReaderPool::new()),
-        };
-
-        Self {
-            filter,
+        let driver = PivDriver {
             config: PivConfig {
                 slots,
                 pin_provider,
             },
-            backend,
-            serial_map: SerialReaderMap::new(),
             opener,
+        };
+
+        Self {
+            executor: CardExecutor::new(filter, driver, connection_mode),
         }
     }
 
     pub(crate) async fn disconnect(&self) {
-        self.serial_map.clear();
-        if let PivBackend::Persistent(pool) = &self.backend {
-            for worker in pool.take_all() {
-                worker.disconnect().await;
-            }
-        }
-        self.opener.clear_session_states();
+        self.executor.disconnect().await;
     }
 
     fn list_keys_ephemeral_on_reader(
@@ -535,69 +571,6 @@ impl PivCard {
         Ok(false)
     }
 
-    async fn matching_readers(&self) -> Result<Vec<String>, crate::Error> {
-        let opener = Arc::clone(&self.opener);
-        let filter = self.filter.clone();
-        tokio::task::spawn_blocking(move || {
-            let readers = opener.list_readers()?;
-            Ok(readers
-                .into_iter()
-                .filter(|name| filter.matches_reader(name))
-                .collect())
-        })
-        .await
-        .map_err(|err| crate::Error::Other(Box::new(err)))?
-    }
-
-    async fn execute_on_reader<R>(
-        &self,
-        reader: &str,
-        build_req: impl FnOnce(oneshot::Sender<Result<R, crate::Error>>) -> PivRequest,
-    ) -> Result<R, crate::Error>
-    where
-        R: Send + 'static,
-    {
-        match &self.backend {
-            PivBackend::Ephemeral => {
-                let (reply_tx, reply_rx) = oneshot::channel();
-                let mut req = Some(build_req(reply_tx));
-                let opener = Arc::clone(&self.opener);
-                let config = self.config.clone();
-                let reader = reader.to_owned();
-                tokio::task::spawn_blocking(move || {
-                    if let Err(err) =
-                        opener.with_session_transaction(&reader, &mut |session, mut serial| {
-                            let req = req.take().expect("ephemeral request executed once");
-                            let _ = execute_piv_request(session, &mut serial, &config, req);
-                            Ok(TransactionExit::Closed)
-                        })
-                        && let Some(req) = req.take()
-                    {
-                        req.fail(err);
-                    }
-                })
-                .await
-                .map_err(|err| crate::Error::Other(Box::new(err)))?;
-                reply_rx
-                    .await
-                    .map_err(|_| crate::Error::Other("PIV ephemeral task dropped reply".into()))?
-            }
-            PivBackend::Persistent(pool) => {
-                let worker = pool.get_or_insert_with(reader, PersistentWorker::new);
-                self.send_persistent(reader, &worker, build_req).await
-            }
-        }
-    }
-
-    async fn disconnect_reader(&self, reader: &str) {
-        self.serial_map.invalidate_reader(reader);
-        if let PivBackend::Persistent(pool) = &self.backend
-            && let Some(worker) = pool.take(reader)
-        {
-            worker.disconnect().await;
-        }
-    }
-
     pub(crate) async fn list_keys(&self) -> Result<Vec<PivKeyInfo>, crate::Error> {
         self.list_keys_with_refresh(false).await
     }
@@ -607,60 +580,14 @@ impl PivCard {
     }
 
     async fn list_keys_with_refresh(&self, refresh: bool) -> Result<Vec<PivKeyInfo>, crate::Error> {
-        let mode = match self.backend {
-            PivBackend::Ephemeral => ConnectionMode::Ephemeral,
-            PivBackend::Persistent(_) => ConnectionMode::Persistent,
-        };
-        tracing::debug!(connection_mode = ?mode, refresh, "requesting PIV keys");
-
-        let readers = self.matching_readers().await?;
-        let mut all_keys = Vec::new();
-        for reader in readers {
-            match self
-                .execute_on_reader(&reader, |reply| PivRequest::ListKeys { refresh, reply })
-                .await
-            {
-                Ok((serial, keys)) => {
-                    self.serial_map.record(serial, &reader);
-                    if self.filter.matches_serial(serial) {
-                        all_keys.extend(keys);
-                    }
-                }
-                Err(err) if is_piv_skippable_error(&err) => {
-                    tracing::debug!(reader = %reader, "skipping reader during PIV key scan: {err}");
-                    if err.is_transport_error() {
-                        self.disconnect_reader(&reader).await;
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!(reader = %reader, "failed to list PIV keys on reader: {err}");
-                }
-            }
-        }
-        Ok(all_keys)
-    }
-
-    #[expect(clippy::too_many_arguments)]
-    async fn sign_raw_on_reader(
-        &self,
-        reader: &str,
-        slot: Slot,
-        key_alg: KeyAlg,
-        expected_serial: Option<u128>,
-        prepared: &[u8],
-        prompt_desc: Option<&str>,
-        prompt_env: Option<&PinentryEnv>,
-    ) -> Result<(u128, CardOperationOutcome<Vec<u8>>), crate::Error> {
-        self.execute_on_reader(reader, |reply| PivRequest::SignRaw {
-            slot,
-            key_alg,
-            expected_serial,
-            prepared: prepared.to_vec(),
-            prompt_desc: prompt_desc.map(ToOwned::to_owned),
-            prompt_env: prompt_env.cloned().map(Box::new),
-            reply,
-        })
-        .await
+        tracing::debug!(
+            connection_mode = ?self.executor.connection_mode(),
+            refresh,
+            "requesting PIV keys"
+        );
+        self.executor
+            .scan_readers(|reply| PivRequest::ListKeys { refresh, reply })
+            .await
     }
 
     pub(crate) async fn sign_raw(
@@ -672,79 +599,16 @@ impl PivCard {
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
     ) -> Result<CardOperationOutcome<Vec<u8>>, crate::Error> {
-        let Ok(effective_serial) = self.filter.resolve_expected_serial(expected_serial) else {
-            return Ok(CardOperationOutcome::NotFound);
-        };
-        route_by_serial(
-            &self.serial_map,
-            effective_serial,
-            is_piv_skippable_error,
-            || self.matching_readers(),
-            |reader| async move {
-                self.sign_raw_on_reader(
-                    &reader,
-                    slot,
-                    key_alg,
-                    effective_serial,
-                    prepared,
-                    prompt_desc,
-                    prompt_env,
-                )
-                .await
-            },
-            |reader| async move {
-                self.disconnect_reader(&reader).await;
-            },
-        )
-        .await
-    }
-
-    async fn send_persistent<R>(
-        &self,
-        reader: &str,
-        worker: &PivWorker,
-        build_req: impl FnOnce(oneshot::Sender<Result<R, crate::Error>>) -> PivRequest,
-    ) -> Result<R, crate::Error> {
-        let reader = reader.to_owned();
-        let config = self.config.clone();
-        let opener = Arc::clone(&self.opener);
-        worker
-            .call(
-                build_req,
-                move |rx| {
-                    if let Err(err) = std::thread::Builder::new()
-                        .name("smithd-piv-worker".to_owned())
-                        .spawn(move || {
-                            run_worker(&rx, "PIV", |pending, rx| {
-                                opener.with_session_transaction(
-                                    &reader,
-                                    &mut |session, mut serial| {
-                                        let first_req = pending.take().expect(
-                                            "pending request present when entering transaction",
-                                        );
-                                        Ok(serve_in_transaction(
-                                            first_req,
-                                            rx,
-                                            |req| {
-                                                execute_piv_request(
-                                                    session,
-                                                    &mut serial,
-                                                    &config,
-                                                    req,
-                                                )
-                                            },
-                                            "PIV",
-                                        ))
-                                    },
-                                )
-                            });
-                        })
-                    {
-                        tracing::error!(%err, "failed to spawn PIV worker thread");
-                    }
-                },
-                |msg| crate::Error::Other(msg.into()),
-            )
+        self.executor
+            .route_operation(expected_serial, |expected, reply| PivRequest::SignRaw {
+                slot,
+                key_alg,
+                expected_serial: expected,
+                prepared: prepared.to_vec(),
+                prompt_desc: prompt_desc.map(ToOwned::to_owned),
+                prompt_env: prompt_env.cloned().map(Box::new),
+                reply,
+            })
             .await
     }
 }
@@ -1035,9 +899,16 @@ mod tests {
             Arc::new(DirectPinProvider::new(SystemPinentry::default())),
             ConnectionMode::Ephemeral,
         );
-        assert_eq!(default_card.config.slots, default_slots());
-        assert!(!default_card.config.slots.contains(&Slot::KeyManagement));
-        assert_eq!(default_card.config.slots.len(), 23);
+        assert_eq!(default_card.executor.driver().config.slots, default_slots());
+        assert!(
+            !default_card
+                .executor
+                .driver()
+                .config
+                .slots
+                .contains(&Slot::KeyManagement)
+        );
+        assert_eq!(default_card.executor.driver().config.slots.len(), 23);
 
         let custom_card = PivCard::new(
             super::CardFilter::new(Some("reader".to_owned()), None),
@@ -1052,7 +923,7 @@ mod tests {
             ConnectionMode::Ephemeral,
         );
         assert_eq!(
-            custom_card.config.slots,
+            custom_card.executor.driver().config.slots,
             vec![Slot::Signature, Slot::KeyManagement, Slot::Authentication]
         );
     }
@@ -2314,7 +2185,7 @@ mod tests {
             &("Yubico YubiKey CCID 02 00".to_owned(), 2002)
         );
         assert_eq!(
-            card.serial_map.get(2002).as_deref(),
+            card.executor.serial_map().get(2002).as_deref(),
             Some("Yubico YubiKey CCID 02 00")
         );
     }
@@ -2424,8 +2295,8 @@ mod tests {
 
         // Disconnect tears down both persistent sessions and clears the serial map.
         card.disconnect().await;
-        assert_eq!(card.serial_map.get(1001), None);
-        assert_eq!(card.serial_map.get(2002), None);
+        assert_eq!(card.executor.serial_map().get(1001), None);
+        assert_eq!(card.executor.serial_map().get(2002), None);
 
         // Next list_keys opens fresh persistent transactions on both readers.
         let _ = card.list_keys().await.unwrap();

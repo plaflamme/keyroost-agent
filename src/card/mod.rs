@@ -1,4 +1,5 @@
 mod discovery;
+mod executor;
 pub(crate) mod openpgp;
 pub(crate) mod piv;
 mod pool;
