@@ -4,6 +4,7 @@ members = [
     "crates/smith-ssh",
     "crates/smith-gpg",
     "crates/smith-agent",
+    "crates/age-plugin-smith-agent",
 ]
 resolver = "3"
 
