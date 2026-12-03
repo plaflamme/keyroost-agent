@@ -10,7 +10,7 @@ pub(super) struct SerialMismatch;
 
 /// Filter criteria used to select matching PC/SC readers and smart cards.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct CardFilter {
+pub struct CardFilter {
     /// Optional case-insensitive PC/SC reader name substring filter.
     pub(crate) reader_filter: Option<String>,
     /// Optional smart-card serial number to pin operations to.

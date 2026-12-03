@@ -13,10 +13,7 @@ use ssh_agent_lib::{
 };
 
 use crate::{
-    card::{
-        CardFilter, CardOperationOutcome,
-        piv::{PivCard, PivKeyInfo},
-    },
+    card::{CardFilter, CardOperationOutcome, PivCard, PivKeyInfo},
     pinentry::Applet,
     protocol::ssh::backend::SshApplet,
 };

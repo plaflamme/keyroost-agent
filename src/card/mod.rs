@@ -1,14 +1,16 @@
 mod discovery;
 mod executor;
-pub(crate) mod openpgp;
-pub(crate) mod piv;
+mod openpgp;
+mod piv;
 mod pool;
 mod worker;
 
-pub(crate) use discovery::CardFilter;
+pub use discovery::CardFilter;
+pub use openpgp::{OpenPgpCard, OpenPgpCardStatus, OpenPgpKeyInfo};
+pub use piv::{PivCard, PivKeyInfo, parse_slot as parse_piv_slot};
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum CardOperationOutcome<T> {
+pub enum CardOperationOutcome<T> {
     /// Operation completed and produced a value (e.g. raw signature or decrypted bytes).
     Completed(T),
     /// User cancelled the PIN prompt.

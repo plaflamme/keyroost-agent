@@ -7,7 +7,7 @@ use std::{future::Future, pin::Pin, sync::Arc};
 use tokio::net::UnixListener;
 
 use crate::{
-    card::{openpgp::OpenPgpCard, piv::PivCard},
+    card::{OpenPgpCard, PivCard},
     idle::IdleTracker,
     pinentry::PinProvider,
 };

@@ -1333,7 +1333,7 @@ pub(super) fn map_card_error(err: &crate::Error) -> (u32, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::card::openpgp::{OpenPgpCardStatus, OpenPgpKeyInfo};
+    use crate::card::{OpenPgpCardStatus, OpenPgpKeyInfo};
     use crate::pin_cache::MemoryCachedPinProvider;
     use crate::pinentry::{Applet, DirectPinProvider, SystemPinentry};
     use keyroost_openpgp::{PublicKey, RsaAttributes, RsaImportFormat};

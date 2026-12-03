@@ -182,7 +182,7 @@ mod tests {
     };
     use crate::{
         ConnectionMode,
-        card::{openpgp::OpenPgpCard, piv::PivCard},
+        card::{OpenPgpCard, PivCard},
         idle::IdleTracker,
         pin_cache::MemoryCachedPinProvider,
         pinentry::{Applet, DirectPinProvider, PinProvider, SystemPinentry},

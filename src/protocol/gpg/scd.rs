@@ -9,7 +9,7 @@ use tracing::warn;
 
 use crate::{
     assuan::{GPG_ERR_INV_DATA, GPG_ERR_NO_DATA, GPG_ERR_NOT_IMPLEMENTED, GPG_ERR_UNKNOWN_COMMAND},
-    card::openpgp::{OpenPgpCardStatus, OpenPgpKeyInfo},
+    card::{OpenPgpCardStatus, OpenPgpKeyInfo},
     protocol::gpg::{
         GpgCardBackend,
         keygrip::compute_keygrip,
@@ -604,10 +604,7 @@ mod tests {
             GPG_ERR_INV_DATA, GPG_ERR_NO_DATA, GPG_ERR_NOT_IMPLEMENTED, GPG_ERR_SOURCE_GPGAGENT,
             GPG_ERR_UNKNOWN_COMMAND, gpg_err_make, percent_decode,
         },
-        card::{
-            CardOperationOutcome,
-            openpgp::{OpenPgpCardStatus, OpenPgpKeyInfo},
-        },
+        card::{CardOperationOutcome, OpenPgpCardStatus, OpenPgpKeyInfo},
         idle::IdleTracker,
         pinentry::{DirectPinProvider, PinentryEnv, SystemPinentry},
         protocol::gpg::{

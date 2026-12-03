@@ -10,10 +10,7 @@ use tokio::net::UnixListener;
 use tracing::{debug, warn};
 
 use crate::{
-    card::{
-        CardOperationOutcome,
-        openpgp::{OpenPgpCard, OpenPgpCardStatus, OpenPgpKeyInfo},
-    },
+    card::{CardOperationOutcome, OpenPgpCard, OpenPgpCardStatus, OpenPgpKeyInfo},
     idle::IdleTracker,
     pinentry::{PinProvider, PinentryEnv},
     protocol::{BoxFuture, Cache, ProtocolAgent, gpg::keygrip::Keygrip},

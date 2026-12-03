@@ -10,10 +10,7 @@ use ssh_agent_lib::{
 };
 
 use crate::{
-    card::{
-        CardFilter, CardOperationOutcome,
-        openpgp::{OpenPgpCard, OpenPgpKeyInfo},
-    },
+    card::{CardFilter, CardOperationOutcome, OpenPgpCard, OpenPgpKeyInfo},
     pinentry::Applet,
     protocol::ssh::backend::SshApplet,
 };

@@ -31,7 +31,7 @@ use session::{
 };
 
 #[derive(Clone, Debug)]
-pub(crate) struct OpenPgpKeyInfo {
+pub struct OpenPgpKeyInfo {
     pub(crate) slot: KeyCrt,
     pub(crate) attrs: AlgorithmAttributes,
     pub(crate) public_key: PublicKey,
@@ -45,7 +45,7 @@ pub(crate) struct OpenPgpKeyInfo {
 
 /// Read-only snapshot of an `OpenPGP` card's status metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct OpenPgpCardStatus {
+pub struct OpenPgpCardStatus {
     pub(crate) reader: String,
     pub(crate) aid: Vec<u8>,
     pub(crate) sig_attrs: Vec<u8>,
@@ -282,7 +282,7 @@ impl CardDriver for OpenPgpDriver {
 }
 
 #[derive(Clone)]
-pub(crate) struct OpenPgpCard {
+pub struct OpenPgpCard {
     executor: CardExecutor<OpenPgpDriver>,
 }
 

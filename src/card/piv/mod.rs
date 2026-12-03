@@ -28,10 +28,11 @@ use session::{
     BoundPivSession, PivSessionOpener, SystemPivOpener, probe_yubikey_otp_serial,
     resolve_piv_serial,
 };
-pub(crate) use slots::{dedup_slots, default_slots, parse_slot};
+pub use slots::parse_slot;
+use slots::{dedup_slots, default_slots};
 
 #[derive(Clone, Debug)]
-pub(crate) struct PivKeyInfo {
+pub struct PivKeyInfo {
     pub(crate) slot: Slot,
     pub(crate) key_alg: KeyAlg,
     pub(crate) public_key: PublicKey,
@@ -189,7 +190,7 @@ impl CardDriver for PivDriver {
 }
 
 #[derive(Clone)]
-pub(crate) struct PivCard {
+pub struct PivCard {
     executor: CardExecutor<PivDriver>,
 }
 

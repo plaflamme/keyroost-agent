@@ -1,6 +1,6 @@
 use keyroost_piv::Slot;
 
-pub(crate) fn default_slots() -> Vec<Slot> {
+pub(super) fn default_slots() -> Vec<Slot> {
     let mut slots = vec![
         Slot::Authentication,
         Slot::CardAuthentication,
@@ -10,7 +10,7 @@ pub(crate) fn default_slots() -> Vec<Slot> {
     slots
 }
 
-pub(crate) fn dedup_slots(slots: Vec<Slot>) -> Vec<Slot> {
+pub(super) fn dedup_slots(slots: Vec<Slot>) -> Vec<Slot> {
     let mut deduped = Vec::with_capacity(slots.len());
     for slot in slots {
         if !deduped.contains(&slot) {
@@ -20,7 +20,7 @@ pub(crate) fn dedup_slots(slots: Vec<Slot>) -> Vec<Slot> {
     deduped
 }
 
-pub(crate) fn parse_slot(s: &str) -> Result<Slot, String> {
+pub fn parse_slot(s: &str) -> Result<Slot, String> {
     let trimmed = s.trim();
     if trimmed.is_empty() {
         return Err("PIV slot cannot be empty".to_owned());

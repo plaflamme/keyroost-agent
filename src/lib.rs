@@ -25,7 +25,7 @@ mod protocol;
 
 pub(crate) use crate::error::Error;
 use crate::{
-    card::{openpgp::OpenPgpCard, piv::PivCard},
+    card::{OpenPgpCard, PivCard},
     idle::{AbortOnDrop, IdleTracker, run_idle_disconnect_loop, run_with_idle_exit},
     protocol::{
         AgentContext, ProtocolAgent,
@@ -443,7 +443,7 @@ pub fn parse_serial(s: &str) -> Result<u128, String> {
 ///
 /// Returns an error message if `s` is not a recognized PIV slot identifier.
 pub fn parse_piv_slot(s: &str) -> Result<PivSlot, String> {
-    card::piv::parse_slot(s)
+    card::parse_piv_slot(s)
 }
 
 /// Strategy for managing PC/SC connections to a smart-card applet.
