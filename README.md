@@ -9,7 +9,7 @@
   <a href="https://plaflamme.github.io/smith-agent/rustdoc/index.html"><img src="https://img.shields.io/badge/docs-rustdoc-blue" alt="rustdoc" /></a>
 </p>
 
-`smith-agent` (`smithd`) implements the SSH (`ssh-agent`) and GPG (`gpg-agent`) agent protocols on PIV and OpenPGP smart card applets. It can serve SSH, GPG, or both protocols at the same time.
+`smith-agent` (`smithd`) implements the SSH (`ssh-agent`), GPG (`gpg-agent`), and `age` (`age-plugin-smith-agent`) protocols on PIV and OpenPGP smart card applets. It can serve SSH, GPG, and `age` at the same time.
 
 ## Features
 
@@ -18,7 +18,10 @@
   - **OpenPGP**: Exposes the `AUT` and `SIG` slots.
 - **GPG (`gpg-agent`)**:
   - **OpenPGP**: Exposes `SIG` (`OPENPGP.1`), `DEC` (`OPENPGP.2`), and `AUT` (`OPENPGP.3`) for key discovery, signing (RSA, ECDSA, EdDSA), and decryption (RSA, ECDH).
-- **age**: Support is planned.
+- **age**:
+  - **PIV**: Implements C2SP `p256tagv2` (`age1tag1...` recipients and `AGE-PLUGIN-SMITH-AGENT-1...` identities) on PIV retired slots (`82` to `95`).
+  - **Shared card access**: Shares the PIV card with `ssh-agent` without PC/SC sharing violations.
+  - **PIN prompts**: Uses the `pinentry` binary and PIN cache configured in `smithd`.
 - **PIN prompts**: Prompts for smart card PINs through `pinentry`.
 - **Service managers**: Supports Linux (`systemd`), macOS (`launchd`), and standalone socket binding.
 - **Smart card connection modes**: Supports persistent single-applet sessions using on-card PIN state, or ephemeral sessions for card sharing and dual-applet use.
@@ -37,10 +40,14 @@ nix run github:plaflamme/smith-agent -- --ssh-socket /tmp/smithd-ssh.sock
 # GPG agent only:
 nix run github:plaflamme/smith-agent -- --gpg-socket "$XDG_RUNTIME_DIR/gnupg/S.gpg-agent"
 
-# Both SSH and GPG:
+# age plugin agent only:
+nix run github:plaflamme/smith-agent -- --age-socket "$XDG_RUNTIME_DIR/smithd/age.socket"
+
+# SSH, GPG, and age together:
 nix run github:plaflamme/smith-agent -- \
   --ssh-socket /tmp/smithd-ssh.sock \
-  --gpg-socket "$XDG_RUNTIME_DIR/gnupg/S.gpg-agent"
+  --gpg-socket "$XDG_RUNTIME_DIR/gnupg/S.gpg-agent" \
+  --age-socket "$XDG_RUNTIME_DIR/smithd/age.socket"
 ```
 
 ### NixOS / Home Manager
@@ -59,8 +66,10 @@ Enable `services.smith-agent` in Home Manager to install `smithd`, set `SSH_AUTH
       ];
       services.smith-agent = {
         enable = true;
-        # SSH is enabled by default. Enable GPG to serve S.gpg-agent:
+        # SSH is enabled by default. Enable GPG or age to serve their sockets:
         # gpg.enable = true;
+        # age.enable = true;
+        # age.socket = "smithd/age.socket";
         # Optional: filter PC/SC reader by case-insensitive substring:
         # reader = "YubiKey";
         # Optional: pin to a specific smart card serial (decimal or 0x-prefixed hex):
@@ -73,7 +82,7 @@ Enable `services.smith-agent` in Home Manager to install `smithd`, set `SSH_AUTH
 
 See the [Home Manager module options](https://plaflamme.github.io/smith-agent/options.html) for all settings.
 
-On macOS, `ssh.socket` and `gpg.socket` resolve relative to `home.homeDirectory` unless you give an absolute path. Set `pinentry.package = pkgs.pinentry_mac` for native PIN dialogs. To match GnuPG's default macOS socket path, set `gpg.socket = ".gnupg/S.gpg-agent"`.
+On macOS, `ssh.socket`, `gpg.socket`, and `age.socket` resolve relative to `home.homeDirectory` unless you give an absolute path. Set `pinentry.package = pkgs.pinentry_mac` for native PIN dialogs. To match GnuPG's default macOS socket path, set `gpg.socket = ".gnupg/S.gpg-agent"`. When `age.enable = true`, `age.socket` defaults to `"smithd/age.socket"`. If you set a custom `age.socket`, Home Manager exports `SMITH_AGE_SOCK` to that path.
 
 ### GnuPG Setup
 
@@ -91,6 +100,44 @@ When you enable GPG, `smithd` listens on `$XDG_RUNTIME_DIR/gnupg/S.gpg-agent` on
    gpg --list-secret-keys --with-keygrip
    echo "hello" | gpg --detach-sign --armor
    echo "secret" | gpg --encrypt --armor -r <KEY_ID> | gpg --decrypt
+   ```
+
+### age Setup
+
+When you enable `age`, `smithd` listens on `$XDG_RUNTIME_DIR/smithd/age.socket` on Linux or `~/smithd/age.socket` on macOS by default. The `age-plugin-smith-agent` binary is a thin proxy that connects `age` or `rage` to `smithd`. It finds the socket in this order:
+
+1. The `--socket <PATH>` CLI flag.
+2. The `SMITH_AGE_SOCK` environment variable.
+3. The default path (`$XDG_RUNTIME_DIR/smithd/age.socket` on Linux or `~/smithd/age.socket` on macOS).
+
+`age` support uses C2SP `p256tagv2` (`age1tag1...` recipients and `AGE-PLUGIN-SMITH-AGENT-1...` identities) on PIV retired slots (`82` to `95`). PIN prompts use the `pinentry` binary and PIN cache configured in `smithd`. Because `smithd` manages the smart card connection, `age` shares the PIV card with `ssh-agent` without PC/SC sharing violations.
+
+1. List available `age1tag1...` recipients on PIV retired slots, or include all PIV slots:
+
+   ```bash
+   age-plugin-smith-agent --list
+   age-plugin-smith-agent --list-all
+   ```
+
+2. Export an `AGE-PLUGIN-SMITH-AGENT-1...` identity file, optionally filtered by card serial or retired slot (`82` to `95`):
+
+   ```bash
+   age-plugin-smith-agent --identity > identity.txt
+   age-plugin-smith-agent --identity --serial 12345678 --slot 82 > identity.txt
+   ```
+
+3. Encrypt a file to a recipient string or to an exported identity file:
+
+   ```bash
+   age -r age1tag1... -o secret.age plain.txt
+   age -e -i identity.txt -o secret.age plain.txt
+   ```
+
+4. Decrypt the file with `age` or `rage`:
+
+   ```bash
+   age -d -i identity.txt secret.age
+   rage -d -i identity.txt secret.age
    ```
 
 ## Connections and PIN Caching
@@ -127,11 +174,12 @@ PIN caching stores your smart card PIN between operations so you do not have to 
 | --- | --- | --- |
 | `-s, --ssh-socket <PATH>` (alias `--socket`) | Service manager socket | Bind the SSH agent to this Unix socket path |
 | `--gpg-socket <PATH>` | Service manager socket | Bind the GPG Assuan server to this Unix socket path |
+| `--age-socket <PATH>` | Service manager socket | Bind the age plugin agent to this Unix socket path |
 | `--gpg-version <VERSION>` | `2.4.9` | Version that the GPG agent reports for `GETINFO version` |
 | `-r, --reader <READER>` | None | Filter PC/SC smart card reader by case-insensitive substring |
 | `--serial <SERIAL>` | None | Pin `smithd` to a specific smart card serial number (decimal or `0x`-prefixed hex) |
 | `-p, --pinentry <PINENTRY>` | System default | Path or name of the `pinentry` binary for PIN prompts |
-| `--applet <auto\|piv\|openpgp\|both>` | `auto` | Smart card applets to expose. GPG requires OpenPGP and rejects `--applet=piv` |
+| `--applet <auto\|piv\|openpgp\|both>` | `auto` | Smart card applets to expose. GPG requires OpenPGP and rejects `--applet=piv`. `age` requires PIV and rejects `--applet=openpgp` |
 | `--piv-slot <SLOT>` | `9A`, `9C`, `9E`, `82` to `95` | PIV slots to expose for SSH. Accepts hex IDs or names (`auth`, `sig`, `key-management`, `card-auth`, `retired1` to `retired20`) |
 | `--connection <auto\|persistent\|ephemeral>` | `auto` | Smart card connection mode |
 | `--idle-timeout <DURATION>` | `30m` | Inactivity duration before `smithd` releases persistent sessions (`0` disables) |
@@ -139,6 +187,8 @@ PIN caching stores your smart card PIN between operations so you do not have to 
 | `--pin-cache-ttl <DURATION>` | `10m` | Sliding TTL for cached PINs in `memory` mode |
 | `--pin-cache-max-ttl <DURATION>` | `0` | Maximum lifetime for cached PINs in `memory` mode (`0` disables) |
 | `-v, --verbose` / `-q, --quiet` | None | Increase or decrease log verbosity |
+
+For systemd socket activation, set `FileDescriptorName` so `LISTEN_FDNAMES` includes `ssh`, `gpg`, or `age`. On macOS, `smithd` activates the `ssh`, `gpg`, and `age` launchd sockets by name.
 
 ## Development
 
