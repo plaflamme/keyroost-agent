@@ -9,11 +9,12 @@ use ssh_agent_lib::{
     },
 };
 
-use crate::{
+use smith_core::{
     card::{CardFilter, CardOperationOutcome, OpenPgpCard, OpenPgpKeyInfo, Serial},
     pinentry::Applet,
-    protocol::ssh::backend::SshApplet,
 };
+
+use crate::protocol::ssh::{backend::SshApplet, error::SshError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct OpenPgpCachedIdentity {
@@ -34,7 +35,7 @@ const SHA512_DIGEST_INFO_PREFIX: &[u8] = &[
     0x00, 0x04, 0x40,
 ];
 
-pub(crate) fn probe_identities(filter: &CardFilter) -> Result<bool, crate::Error> {
+pub(crate) fn probe_identities(filter: &CardFilter) -> Result<bool, SshError> {
     let keys = OpenPgpCard::list_keys_ephemeral(filter, &SSH_OPENPGP_SLOTS)?;
     Ok(!keys_to_identities(keys).is_empty())
 }
@@ -54,7 +55,7 @@ impl SshApplet for OpenPgpCard {
     async fn list_identities(
         &self,
         _refresh: bool,
-    ) -> Result<Vec<(Identity, Self::Meta)>, crate::Error> {
+    ) -> Result<Vec<(Identity, Self::Meta)>, SshError> {
         let keys = self.list_keys(&SSH_OPENPGP_SLOTS).await?;
         Ok(keys_to_identities(keys))
     }
@@ -65,7 +66,7 @@ impl SshApplet for OpenPgpCard {
         _check_serial: bool,
         data: &[u8],
         rsa_sig_hash: Option<HashAlg>,
-    ) -> Result<CardOperationOutcome<Signature>, crate::Error> {
+    ) -> Result<CardOperationOutcome<Signature>, SshError> {
         let prepared = prepare_sign_input(meta.attrs, data, rsa_sig_hash)?;
         match self
             .sign_raw(meta.slot, meta.serial, &prepared, None, None)
@@ -109,7 +110,7 @@ fn openpgp_slot_label(slot: KeyCrt) -> &'static str {
 
 fn key_to_identity(
     key: OpenPgpKeyInfo,
-) -> Result<Option<(Identity, OpenPgpCachedIdentity)>, crate::Error> {
+) -> Result<Option<(Identity, OpenPgpCachedIdentity)>, SshError> {
     let Some(credential) = ssh_public_credentials(key.attrs, key.public_key)? else {
         return Ok(None);
     };
@@ -136,7 +137,7 @@ fn key_to_identity(
 fn ssh_public_credentials(
     attrs: AlgorithmAttributes,
     public_key: PublicKey,
-) -> Result<Option<PublicCredential>, crate::Error> {
+) -> Result<Option<PublicCredential>, SshError> {
     let key_data = match (attrs, public_key) {
         (AlgorithmAttributes::Rsa(_), PublicKey::Rsa { modulus, exponent }) => {
             KeyData::Rsa(RsaPublicKey {
@@ -186,7 +187,7 @@ fn prepare_sign_input(
     attrs: AlgorithmAttributes,
     data: &[u8],
     rsa_sig_hash: Option<HashAlg>,
-) -> Result<Vec<u8>, crate::Error> {
+) -> Result<Vec<u8>, SshError> {
     match attrs {
         AlgorithmAttributes::Rsa(_) => match rsa_sig_hash {
             Some(HashAlg::Sha256) => {
@@ -201,11 +202,11 @@ fn prepare_sign_input(
                 digest_info.extend_from_slice(&sha2::Sha512::digest(data));
                 Ok(digest_info)
             }
-            Some(other) => Err(crate::Error::Other(
-                format!("Unsupported RSA hash algorithm {other}").into(),
-            )),
-            None => Err(crate::Error::Other(
-                "Legacy SHA-1 RSA signatures are not supported".into(),
+            Some(other) => Err(SshError::other(format!(
+                "Unsupported RSA hash algorithm {other}"
+            ))),
+            None => Err(SshError::other(
+                "Legacy SHA-1 RSA signatures are not supported",
             )),
         },
         AlgorithmAttributes::Ecc {
@@ -228,9 +229,9 @@ fn prepare_sign_input(
             curve: Curve::NistP521,
             ..
         } => Ok(sha2::Sha512::digest(data).to_vec()),
-        AlgorithmAttributes::Ecc { kind, curve, .. } => Err(crate::Error::Other(
-            format!("Unsupported OpenPGP signature algorithm: {kind:?} {curve:?}").into(),
-        )),
+        AlgorithmAttributes::Ecc { kind, curve, .. } => Err(SshError::other(format!(
+            "Unsupported OpenPGP signature algorithm: {kind:?} {curve:?}"
+        ))),
     }
 }
 
@@ -238,7 +239,7 @@ fn encode_signature(
     attrs: AlgorithmAttributes,
     signature: &[u8],
     rsa_sig_hash: Option<HashAlg>,
-) -> Result<Signature, crate::Error> {
+) -> Result<Signature, SshError> {
     match attrs {
         AlgorithmAttributes::Rsa(_) => Ok(Signature::new(
             Algorithm::Rsa { hash: rsa_sig_hash },
@@ -276,9 +277,9 @@ fn encode_signature(
                 .or_else(|_| ecdsa::Signature::<p521::NistP521>::from_der(signature))?;
             Ok(Signature::try_from(sig)?)
         }
-        AlgorithmAttributes::Ecc { kind, curve, .. } => Err(crate::Error::Other(
-            format!("Unsupported OpenPGP signature algorithm: {kind:?} {curve:?}").into(),
-        )),
+        AlgorithmAttributes::Ecc { kind, curve, .. } => Err(SshError::other(format!(
+            "Unsupported OpenPGP signature algorithm: {kind:?} {curve:?}"
+        ))),
     }
 }
 

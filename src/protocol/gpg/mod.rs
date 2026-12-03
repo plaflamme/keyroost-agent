@@ -11,12 +11,14 @@ use keyroost_openpgp::{AlgorithmAttributes, KeyCrt};
 use tokio::net::UnixListener;
 use tracing::{debug, warn};
 
-use crate::{
+use smith_core::{
+    BoxFuture, Cache, Error, ProtocolAgent,
     card::{CardOperationOutcome, OpenPgpCard, OpenPgpCardStatus, OpenPgpKeyInfo, Serial},
     idle::IdleTracker,
     pinentry::{PinProvider, PinentryEnv},
-    protocol::{BoxFuture, Cache, ProtocolAgent, gpg::keygrip::Keygrip},
 };
+
+use crate::protocol::gpg::keygrip::Keygrip;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct GpgCachedKey {
@@ -31,12 +33,12 @@ type GpgKeyCache = Cache<Keygrip, GpgCachedKey>;
 /// Internal card backend abstraction allowing the Assuan server loop to be
 /// unit-tested with a mock card.
 pub(crate) trait GpgCardBackend: Clone + Send + Sync + 'static {
-    fn card_status(&self) -> impl Future<Output = Result<OpenPgpCardStatus, crate::Error>> + Send;
+    fn card_status(&self) -> impl Future<Output = Result<OpenPgpCardStatus, Error>> + Send;
 
     fn list_keys(
         &self,
         slots: &[KeyCrt],
-    ) -> impl Future<Output = Result<Vec<OpenPgpKeyInfo>, crate::Error>> + Send;
+    ) -> impl Future<Output = Result<Vec<OpenPgpKeyInfo>, Error>> + Send;
 
     fn sign_raw(
         &self,
@@ -45,7 +47,7 @@ pub(crate) trait GpgCardBackend: Clone + Send + Sync + 'static {
         data: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
-    ) -> impl Future<Output = Result<CardOperationOutcome<Vec<u8>>, crate::Error>> + Send;
+    ) -> impl Future<Output = Result<CardOperationOutcome<Vec<u8>>, Error>> + Send;
 
     fn decrypt_rsa(
         &self,
@@ -53,7 +55,7 @@ pub(crate) trait GpgCardBackend: Clone + Send + Sync + 'static {
         cryptogram: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
-    ) -> impl Future<Output = Result<CardOperationOutcome<Vec<u8>>, crate::Error>> + Send;
+    ) -> impl Future<Output = Result<CardOperationOutcome<Vec<u8>>, Error>> + Send;
 
     fn decrypt_ecdh(
         &self,
@@ -61,20 +63,20 @@ pub(crate) trait GpgCardBackend: Clone + Send + Sync + 'static {
         ephemeral_point: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
-    ) -> impl Future<Output = Result<CardOperationOutcome<Vec<u8>>, crate::Error>> + Send;
+    ) -> impl Future<Output = Result<CardOperationOutcome<Vec<u8>>, Error>> + Send;
 
     fn disconnect(&self) -> impl Future<Output = ()> + Send;
 }
 
 impl GpgCardBackend for OpenPgpCard {
-    fn card_status(&self) -> impl Future<Output = Result<OpenPgpCardStatus, crate::Error>> + Send {
+    fn card_status(&self) -> impl Future<Output = Result<OpenPgpCardStatus, Error>> + Send {
         OpenPgpCard::card_status(self)
     }
 
     fn list_keys(
         &self,
         slots: &[KeyCrt],
-    ) -> impl Future<Output = Result<Vec<OpenPgpKeyInfo>, crate::Error>> + Send {
+    ) -> impl Future<Output = Result<Vec<OpenPgpKeyInfo>, Error>> + Send {
         OpenPgpCard::list_keys(self, slots)
     }
 
@@ -85,7 +87,7 @@ impl GpgCardBackend for OpenPgpCard {
         data: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
-    ) -> impl Future<Output = Result<CardOperationOutcome<Vec<u8>>, crate::Error>> + Send {
+    ) -> impl Future<Output = Result<CardOperationOutcome<Vec<u8>>, Error>> + Send {
         OpenPgpCard::sign_raw(self, slot, expected_serial, data, prompt_desc, prompt_env)
     }
 
@@ -95,7 +97,7 @@ impl GpgCardBackend for OpenPgpCard {
         cryptogram: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
-    ) -> impl Future<Output = Result<CardOperationOutcome<Vec<u8>>, crate::Error>> + Send {
+    ) -> impl Future<Output = Result<CardOperationOutcome<Vec<u8>>, Error>> + Send {
         OpenPgpCard::decrypt_rsa(self, expected_serial, cryptogram, prompt_desc, prompt_env)
     }
 
@@ -105,7 +107,7 @@ impl GpgCardBackend for OpenPgpCard {
         ephemeral_point: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
-    ) -> impl Future<Output = Result<CardOperationOutcome<Vec<u8>>, crate::Error>> + Send {
+    ) -> impl Future<Output = Result<CardOperationOutcome<Vec<u8>>, Error>> + Send {
         OpenPgpCard::decrypt_ecdh(
             self,
             expected_serial,

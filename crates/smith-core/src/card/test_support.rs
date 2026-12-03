@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 
-use ssh_agent_lib::secrecy::SecretBox;
+use secrecy::SecretBox;
 
 use crate::{
     card::Serial,

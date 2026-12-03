@@ -1,36 +1,38 @@
 /// Maximum Assuan protocol line length (including trailing LF) per libassuan.
-pub(crate) const MAX_LINE_LEN: usize = 1000;
+pub const MAX_LINE_LEN: usize = 1000;
 
-pub(crate) const GPG_ERR_CODE_MASK: u32 = 0xFFFF;
-pub(crate) const GPG_ERR_SOURCE_MASK: u32 = 0x7F;
-pub(crate) const GPG_ERR_SOURCE_SHIFT: u32 = 24;
+pub const GPG_ERR_CODE_MASK: u32 = 0xFFFF;
+pub const GPG_ERR_SOURCE_MASK: u32 = 0x7F;
+pub const GPG_ERR_SOURCE_SHIFT: u32 = 24;
 
-pub(crate) const GPG_ERR_SOURCE_GPGAGENT: u32 = 4;
-pub(crate) const GPG_ERR_SOURCE_PINENTRY: u32 = 5;
+pub const GPG_ERR_SOURCE_GPGAGENT: u32 = 4;
+pub const GPG_ERR_SOURCE_PINENTRY: u32 = 5;
 
-pub(crate) const GPG_ERR_NO_SECKEY: u32 = 17;
-pub(crate) const GPG_ERR_NO_DATA: u32 = 58;
-pub(crate) const GPG_ERR_NOT_IMPLEMENTED: u32 = 69;
-pub(crate) const GPG_ERR_INV_DATA: u32 = 79;
-pub(crate) const GPG_ERR_BAD_PIN: u32 = 87;
-pub(crate) const GPG_ERR_CANCELED: u32 = 99;
-pub(crate) const GPG_ERR_UNKNOWN_COMMAND: u32 = 175;
+pub const GPG_ERR_NO_SECKEY: u32 = 17;
+pub const GPG_ERR_NO_DATA: u32 = 58;
+pub const GPG_ERR_NOT_IMPLEMENTED: u32 = 69;
+pub const GPG_ERR_INV_DATA: u32 = 79;
+pub const GPG_ERR_BAD_PIN: u32 = 87;
+pub const GPG_ERR_CANCELED: u32 = 99;
+pub const GPG_ERR_UNKNOWN_COMMAND: u32 = 175;
 
-pub(crate) const GPG_ERR_CANCELED_PINENTRY: u32 =
-    gpg_err_make(GPG_ERR_SOURCE_PINENTRY, GPG_ERR_CANCELED);
+pub const GPG_ERR_CANCELED_PINENTRY: u32 = gpg_err_make(GPG_ERR_SOURCE_PINENTRY, GPG_ERR_CANCELED);
 
 /// Construct a `libgpg-error` code from a source and error code.
-pub(crate) const fn gpg_err_make(source: u32, code: u32) -> u32 {
+#[must_use]
+pub const fn gpg_err_make(source: u32, code: u32) -> u32 {
     ((source & GPG_ERR_SOURCE_MASK) << GPG_ERR_SOURCE_SHIFT) | (code & GPG_ERR_CODE_MASK)
 }
 
 /// Return whether `code` represents a cancellation error from `pinentry` or any GPG source.
-pub(crate) const fn is_cancelled_err(code: u32) -> bool {
+#[must_use]
+pub const fn is_cancelled_err(code: u32) -> bool {
     code == GPG_ERR_CANCELED_PINENTRY || (code & GPG_ERR_CODE_MASK) == GPG_ERR_CANCELED
 }
 
 /// Percent-encode a string for transmission on an Assuan protocol line.
-pub(crate) fn percent_encode(input: &str) -> String {
+#[must_use]
+pub fn percent_encode(input: &str) -> String {
     let mut encoded = String::with_capacity(input.len());
     for ch in input.chars() {
         match ch {
@@ -45,7 +47,8 @@ pub(crate) fn percent_encode(input: &str) -> String {
 }
 
 /// Decode a single ASCII hexadecimal digit into its 4-bit value.
-pub(crate) const fn hex_value(byte: u8) -> Option<u8> {
+#[must_use]
+pub const fn hex_value(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),
         b'a'..=b'f' => Some(byte - b'a' + 10),
@@ -55,7 +58,11 @@ pub(crate) const fn hex_value(byte: u8) -> Option<u8> {
 }
 
 /// Percent-decode an Assuan data payload string into `out`.
-pub(crate) fn percent_decode(input: &str, out: &mut Vec<u8>) -> Result<(), &'static str> {
+///
+/// # Errors
+///
+/// Returns an error if `input` contains a truncated or invalid `%XX` escape sequence.
+pub fn percent_decode(input: &str, out: &mut Vec<u8>) -> Result<(), &'static str> {
     percent_decode_bytes(input.as_bytes(), out)
 }
 
@@ -63,7 +70,11 @@ pub(crate) fn percent_decode(input: &str, out: &mut Vec<u8>) -> Result<(), &'sta
 ///
 /// Per the Assuan protocol, `D ` data lines may contain arbitrary non-UTF-8
 /// binary bytes; only `%`, `\r`, `\n`, and `\0` are percent-encoded.
-pub(crate) fn percent_decode_bytes(bytes: &[u8], out: &mut Vec<u8>) -> Result<(), &'static str> {
+///
+/// # Errors
+///
+/// Returns an error if `bytes` contains a truncated or invalid `%XX` escape sequence.
+pub fn percent_decode_bytes(bytes: &[u8], out: &mut Vec<u8>) -> Result<(), &'static str> {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {

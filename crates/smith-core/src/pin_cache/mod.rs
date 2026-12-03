@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ssh_agent_lib::secrecy::{ExposeSecret, SecretBox};
+use secrecy::{ExposeSecret, SecretBox};
 use tokio::sync::Notify;
 use zeroize::Zeroizing;
 
@@ -16,6 +16,23 @@ use crate::{
     idle::AbortOnDrop,
     pinentry::{Applet, PinPromptOptions, PinProvider, PinRequest, PinVerifyResult, Pinentry},
 };
+
+/// Strategy for caching smart-card PINs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PinCacheStrategy {
+    /// Do not cache PINs; prompt on every card verification.
+    #[default]
+    None,
+    /// Cache PINs in process memory for the configured TTL.
+    Memory {
+        /// Sliding time-to-live refreshed on each successful cached PIN verification.
+        ttl: Duration,
+        /// Optional absolute maximum lifetime from initial PIN entry (`None` or zero means no cap).
+        max_ttl: Option<Duration>,
+    },
+    /// Delegate PIN caching to `pinentry`'s external password cache (OS keyring).
+    Pinentry,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct PinCacheKey {
@@ -291,17 +308,14 @@ impl PinCache {
     }
 }
 
-pub(crate) struct MemoryCachedPinProvider<P> {
+pub struct MemoryCachedPinProvider<P> {
     pinentry: P,
     cache: PinCache,
 }
 
 impl<P> MemoryCachedPinProvider<P> {
-    pub(crate) fn new(
-        pinentry: P,
-        ttl: Duration,
-        max_ttl: Option<Duration>,
-    ) -> (Self, AbortOnDrop) {
+    #[must_use]
+    pub fn new(pinentry: P, ttl: Duration, max_ttl: Option<Duration>) -> (Self, AbortOnDrop) {
         let sailf = Self {
             pinentry,
             cache: PinCache::new(ttl, max_ttl),
@@ -315,13 +329,15 @@ impl<P> MemoryCachedPinProvider<P> {
         (sailf, guard)
     }
 
-    #[cfg(test)]
-    pub(crate) fn pinentry(&self) -> &P {
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn pinentry(&self) -> &P {
         &self.pinentry
     }
 
-    #[cfg(test)]
-    pub(crate) fn entry_count(&self) -> usize {
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn entry_count(&self) -> usize {
         self.cache
             .inner
             .lock()
@@ -330,15 +346,21 @@ impl<P> MemoryCachedPinProvider<P> {
             .len()
     }
 
-    #[cfg(test)]
-    pub(crate) fn cached_pin(&self, applet: Applet, serial: Serial) -> Option<SecretBox<str>> {
+    /// Return the currently cached PIN for `(applet, serial)` if present.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the cached PIN bytes are not valid UTF-8.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn cached_pin(&self, applet: Applet, serial: Serial) -> Option<SecretBox<str>> {
         let bytes = self.cache.get(applet, serial)?;
         let text = String::from_utf8(bytes.to_vec()).expect("test cached PIN must be valid UTF-8");
         Some(SecretBox::from(text.into_boxed_str()))
     }
 
-    #[cfg(test)]
-    pub(crate) fn seed_pin(&self, applet: Applet, serial: Serial, pin: SecretBox<str>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn seed_pin(&self, applet: Applet, serial: Serial, pin: SecretBox<str>) {
         self.cache.insert(applet, serial, pin);
     }
 }

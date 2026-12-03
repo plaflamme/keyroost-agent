@@ -9,13 +9,14 @@ use crate::card::Serial;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CardFilter {
     /// Optional case-insensitive PC/SC reader name substring filter.
-    pub(crate) reader_filter: Option<String>,
+    pub reader_filter: Option<String>,
     /// Optional smart-card serial number to pin operations to.
-    pub(crate) serial: Option<Serial>,
+    pub serial: Option<Serial>,
 }
 
 impl CardFilter {
-    pub(crate) fn new(reader_filter: Option<String>, serial: Option<Serial>) -> Self {
+    #[must_use]
+    pub fn new(reader_filter: Option<String>, serial: Option<Serial>) -> Self {
         Self {
             reader_filter,
             serial,

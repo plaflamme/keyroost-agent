@@ -5,7 +5,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use ssh_agent_lib::secrecy::{ExposeSecret, SecretBox};
+use secrecy::{ExposeSecret, SecretBox};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
@@ -14,20 +14,22 @@ use crate::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Applet {
+pub enum Applet {
     Piv,
     OpenPgp,
 }
 
 impl Applet {
-    pub(crate) fn keyinfo_name(self) -> &'static str {
+    #[must_use]
+    pub fn keyinfo_name(self) -> &'static str {
         match self {
             Self::Piv => "piv",
             Self::OpenPgp => "openpgp",
         }
     }
 
-    pub(crate) fn format_serial(self, serial: Serial) -> String {
+    #[must_use]
+    pub fn format_serial(self, serial: Serial) -> String {
         match self {
             Self::Piv => serial.to_string(),
             Self::OpenPgp => format!("{serial:08X}"),
@@ -45,24 +47,29 @@ impl Display for Applet {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct PinentryEnv {
-    pub(crate) ttyname: Option<String>,
-    pub(crate) ttytype: Option<String>,
-    pub(crate) display: Option<String>,
-    pub(crate) xauthority: Option<String>,
-    pub(crate) lc_ctype: Option<String>,
-    pub(crate) lc_messages: Option<String>,
+pub struct PinentryEnv {
+    pub ttyname: Option<String>,
+    pub ttytype: Option<String>,
+    pub display: Option<String>,
+    pub xauthority: Option<String>,
+    pub lc_ctype: Option<String>,
+    pub lc_messages: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct PinPromptOptions<'a> {
-    pub(crate) allow_external_cache: bool,
-    pub(crate) error: Option<&'a str>,
-    pub(crate) description: Option<&'a str>,
-    pub(crate) env: Option<&'a PinentryEnv>,
+pub struct PinPromptOptions<'a> {
+    pub allow_external_cache: bool,
+    pub error: Option<&'a str>,
+    pub description: Option<&'a str>,
+    pub env: Option<&'a PinentryEnv>,
 }
 
-pub(crate) trait Pinentry {
+pub trait Pinentry {
+    /// Prompt the user for a PIN for `applet` on card `serial`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if spawning or communicating with `pinentry` fails.
     fn prompt_pin(
         &self,
         applet: Applet,
@@ -72,21 +79,26 @@ pub(crate) trait Pinentry {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct PinRequest<'a> {
-    pub(crate) applet: Applet,
-    pub(crate) serial: Serial,
-    pub(crate) allow_cache: bool,
-    pub(crate) description: Option<&'a str>,
-    pub(crate) env: Option<&'a PinentryEnv>,
+pub struct PinRequest<'a> {
+    pub applet: Applet,
+    pub serial: Serial,
+    pub allow_cache: bool,
+    pub description: Option<&'a str>,
+    pub env: Option<&'a PinentryEnv>,
 }
 
 #[derive(Debug)]
-pub(crate) enum PinVerifyResult {
+pub enum PinVerifyResult {
     Accepted,
     Rejected(crate::Error),
 }
 
-pub(crate) trait PinProvider: Send + Sync {
+pub trait PinProvider: Send + Sync {
+    /// Obtain a PIN (from cache or by prompting) and verify it using `verify`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if prompting fails, the PIN is rejected, or card verification fails.
     fn verify_pin(
         &self,
         request: PinRequest<'_>,
@@ -96,12 +108,13 @@ pub(crate) trait PinProvider: Send + Sync {
     fn clear_cache(&self) {}
 }
 
-pub(crate) struct DirectPinProvider<P> {
+pub struct DirectPinProvider<P> {
     pinentry: P,
 }
 
 impl<P> DirectPinProvider<P> {
-    pub(crate) fn new(pinentry: P) -> Self {
+    #[must_use]
+    pub fn new(pinentry: P) -> Self {
         Self { pinentry }
     }
 
@@ -138,12 +151,13 @@ impl<P: Pinentry + Send + Sync> PinProvider for DirectPinProvider<P> {
     }
 }
 
-pub(crate) struct ExternalCachedPinProvider<P> {
+pub struct ExternalCachedPinProvider<P> {
     pinentry: P,
 }
 
 impl<P> ExternalCachedPinProvider<P> {
-    pub(crate) fn new(pinentry: P) -> Self {
+    #[must_use]
+    pub fn new(pinentry: P) -> Self {
         Self { pinentry }
     }
 
@@ -206,12 +220,13 @@ impl<P: Pinentry + Send + Sync> PinProvider for ExternalCachedPinProvider<P> {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct SystemPinentry {
+pub struct SystemPinentry {
     binary: Option<String>,
 }
 
 impl SystemPinentry {
-    pub(crate) fn new(binary: Option<String>) -> Self {
+    #[must_use]
+    pub fn new(binary: Option<String>) -> Self {
         Self { binary }
     }
 }
@@ -478,7 +493,7 @@ fn interact_assuan(
 mod tests {
     use std::io::Cursor;
 
-    use ssh_agent_lib::secrecy::ExposeSecret;
+    use secrecy::ExposeSecret;
 
     use super::{Applet, PinPromptOptions, PinentryEnv, interact_assuan};
 

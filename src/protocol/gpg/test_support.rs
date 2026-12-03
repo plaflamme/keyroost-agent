@@ -5,11 +5,13 @@ use std::{
 
 use keyroost_openpgp::KeyCrt;
 
-use crate::{
+use smith_core::{
+    Error,
     card::{CardOperationOutcome, OpenPgpCardStatus, OpenPgpKeyInfo, Serial},
     pinentry::PinentryEnv,
-    protocol::gpg::GpgCardBackend,
 };
+
+use crate::protocol::gpg::GpgCardBackend;
 
 #[derive(Clone)]
 pub(super) struct MockCallRecord {
@@ -25,9 +27,9 @@ struct MockCardState {
     keys: Vec<OpenPgpKeyInfo>,
     list_calls: usize,
     disconnect_calls: usize,
-    sign_responses: VecDeque<Result<CardOperationOutcome<Vec<u8>>, crate::Error>>,
-    rsa_decrypt_responses: VecDeque<Result<CardOperationOutcome<Vec<u8>>, crate::Error>>,
-    ecdh_decrypt_responses: VecDeque<Result<CardOperationOutcome<Vec<u8>>, crate::Error>>,
+    sign_responses: VecDeque<Result<CardOperationOutcome<Vec<u8>>, Error>>,
+    rsa_decrypt_responses: VecDeque<Result<CardOperationOutcome<Vec<u8>>, Error>>,
+    ecdh_decrypt_responses: VecDeque<Result<CardOperationOutcome<Vec<u8>>, Error>>,
     sign_calls: Vec<MockCallRecord>,
     rsa_decrypt_calls: Vec<MockCallRecord>,
     ecdh_decrypt_calls: Vec<MockCallRecord>,
@@ -64,14 +66,11 @@ impl MockCard {
         }
     }
 
-    pub(super) fn push_sign(&self, resp: Result<CardOperationOutcome<Vec<u8>>, crate::Error>) {
+    pub(super) fn push_sign(&self, resp: Result<CardOperationOutcome<Vec<u8>>, Error>) {
         self.state.lock().unwrap().sign_responses.push_back(resp);
     }
 
-    pub(super) fn push_rsa_decrypt(
-        &self,
-        resp: Result<CardOperationOutcome<Vec<u8>>, crate::Error>,
-    ) {
+    pub(super) fn push_rsa_decrypt(&self, resp: Result<CardOperationOutcome<Vec<u8>>, Error>) {
         self.state
             .lock()
             .unwrap()
@@ -79,10 +78,7 @@ impl MockCard {
             .push_back(resp);
     }
 
-    pub(super) fn push_ecdh_decrypt(
-        &self,
-        resp: Result<CardOperationOutcome<Vec<u8>>, crate::Error>,
-    ) {
+    pub(super) fn push_ecdh_decrypt(&self, resp: Result<CardOperationOutcome<Vec<u8>>, Error>) {
         self.state
             .lock()
             .unwrap()
@@ -122,7 +118,7 @@ fn default_test_aid() -> Vec<u8> {
 impl GpgCardBackend for MockCard {
     fn card_status(
         &self,
-    ) -> impl std::future::Future<Output = Result<OpenPgpCardStatus, crate::Error>> + Send {
+    ) -> impl std::future::Future<Output = Result<OpenPgpCardStatus, Error>> + Send {
         let st = self.state.lock().unwrap();
         if let Some(status) = &st.status {
             return std::future::ready(Ok(status.clone()));
@@ -164,7 +160,7 @@ impl GpgCardBackend for MockCard {
     fn list_keys(
         &self,
         slots: &[KeyCrt],
-    ) -> impl std::future::Future<Output = Result<Vec<OpenPgpKeyInfo>, crate::Error>> + Send {
+    ) -> impl std::future::Future<Output = Result<Vec<OpenPgpKeyInfo>, Error>> + Send {
         let mut st = self.state.lock().unwrap();
         st.list_calls += 1;
         let keys = st
@@ -183,7 +179,7 @@ impl GpgCardBackend for MockCard {
         data: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
-    ) -> impl std::future::Future<Output = Result<CardOperationOutcome<Vec<u8>>, crate::Error>> + Send
+    ) -> impl std::future::Future<Output = Result<CardOperationOutcome<Vec<u8>>, Error>> + Send
     {
         let mut st = self.state.lock().unwrap();
         st.sign_calls.push(MockCallRecord {
@@ -206,7 +202,7 @@ impl GpgCardBackend for MockCard {
         cryptogram: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
-    ) -> impl std::future::Future<Output = Result<CardOperationOutcome<Vec<u8>>, crate::Error>> + Send
+    ) -> impl std::future::Future<Output = Result<CardOperationOutcome<Vec<u8>>, Error>> + Send
     {
         let mut st = self.state.lock().unwrap();
         st.rsa_decrypt_calls.push(MockCallRecord {
@@ -229,7 +225,7 @@ impl GpgCardBackend for MockCard {
         ephemeral_point: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
-    ) -> impl std::future::Future<Output = Result<CardOperationOutcome<Vec<u8>>, crate::Error>> + Send
+    ) -> impl std::future::Future<Output = Result<CardOperationOutcome<Vec<u8>>, Error>> + Send
     {
         let mut st = self.state.lock().unwrap();
         st.ecdh_decrypt_calls.push(MockCallRecord {

@@ -3,7 +3,9 @@ use ssh_agent_lib::{
     ssh_key::{HashAlg, Signature},
 };
 
-use crate::{card::CardOperationOutcome, protocol::Cache};
+use smith_core::{Cache, card::CardOperationOutcome};
+
+use super::error::SshError;
 
 #[derive(Debug)]
 pub(crate) enum SignOutcome {
@@ -20,13 +22,13 @@ pub(crate) trait SshBackend: Send + Sync {
     async fn disconnect(&self);
     fn clear_cache(&self);
     fn has_cached_identity(&self, credential: &PublicCredential) -> bool;
-    async fn request_identities(&self) -> Result<Vec<Identity>, crate::Error>;
+    async fn request_identities(&self) -> Result<Vec<Identity>, SshError>;
     async fn sign(
         &self,
         credential: &PublicCredential,
         data: &[u8],
         rsa_sig_hash: Option<HashAlg>,
-    ) -> Result<SignOutcome, crate::Error>;
+    ) -> Result<SignOutcome, SshError>;
 }
 
 #[ssh_agent_lib::async_trait]
@@ -35,17 +37,15 @@ pub(crate) trait SshApplet: Send + Sync {
 
     fn name(&self) -> &'static str;
     async fn disconnect(&self);
-    async fn list_identities(
-        &self,
-        refresh: bool,
-    ) -> Result<Vec<(Identity, Self::Meta)>, crate::Error>;
+    async fn list_identities(&self, refresh: bool)
+    -> Result<Vec<(Identity, Self::Meta)>, SshError>;
     async fn sign_with_meta(
         &self,
         meta: &Self::Meta,
         check_serial: bool,
         data: &[u8],
         rsa_sig_hash: Option<HashAlg>,
-    ) -> Result<CardOperationOutcome<Signature>, crate::Error>;
+    ) -> Result<CardOperationOutcome<Signature>, SshError>;
 }
 
 pub(crate) struct CachedSshBackend<A: SshApplet> {
@@ -76,7 +76,7 @@ impl<A: SshApplet> SshBackend for CachedSshBackend<A> {
         self.cache.get(credential).is_some()
     }
 
-    async fn request_identities(&self) -> Result<Vec<Identity>, crate::Error> {
+    async fn request_identities(&self) -> Result<Vec<Identity>, SshError> {
         let discovered = self.applet.list_identities(false).await?;
         self.cache.replace(
             discovered
@@ -91,7 +91,7 @@ impl<A: SshApplet> SshBackend for CachedSshBackend<A> {
         credential: &PublicCredential,
         data: &[u8],
         rsa_sig_hash: Option<HashAlg>,
-    ) -> Result<SignOutcome, crate::Error> {
+    ) -> Result<SignOutcome, SshError> {
         if let Some(meta) = self.cache.get(credential) {
             match self
                 .applet
@@ -163,14 +163,14 @@ mod tests {
         },
     };
 
-    use super::{CachedSshBackend, SignOutcome, SshApplet, SshBackend};
-    use crate::card::CardOperationOutcome;
+    use super::{CachedSshBackend, SignOutcome, SshApplet, SshBackend, SshError};
+    use smith_core::card::CardOperationOutcome;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct TestMeta(u32);
 
-    type ListResult = Result<Vec<(Identity, TestMeta)>, crate::Error>;
-    type SignResult = Result<CardOperationOutcome<Signature>, crate::Error>;
+    type ListResult = Result<Vec<(Identity, TestMeta)>, SshError>;
+    type SignResult = Result<CardOperationOutcome<Signature>, SshError>;
 
     struct MockState {
         list_responses: VecDeque<ListResult>,
@@ -218,7 +218,7 @@ mod tests {
         async fn list_identities(
             &self,
             refresh: bool,
-        ) -> Result<Vec<(Identity, Self::Meta)>, crate::Error> {
+        ) -> Result<Vec<(Identity, Self::Meta)>, SshError> {
             let mut state = self.state.lock().unwrap();
             state.list_calls.push(refresh);
             state
@@ -233,7 +233,7 @@ mod tests {
             check_serial: bool,
             _data: &[u8],
             _rsa_sig_hash: Option<HashAlg>,
-        ) -> Result<CardOperationOutcome<Signature>, crate::Error> {
+        ) -> Result<CardOperationOutcome<Signature>, SshError> {
             let mut state = self.state.lock().unwrap();
             state.sign_calls.push((*meta, check_serial));
             state
@@ -327,7 +327,7 @@ mod tests {
                 Ok(vec![(test_identity(0x33, "new"), TestMeta(20))]),
             ],
             vec![
-                Err(crate::Error::MockTransport),
+                Err(SshError::from(smith_core::Error::MockTransport)),
                 Ok(CardOperationOutcome::Completed(sig.clone())),
             ],
         );
@@ -349,9 +349,9 @@ mod tests {
         let cred = test_credential(0x44);
         let applet = MockApplet::new(
             vec![Ok(vec![(test_identity(0x44, "k"), TestMeta(1))])],
-            vec![Err(crate::Error::from(
+            vec![Err(SshError::from(smith_core::Error::from(
                 TransportError::PivSecurityNotSatisfied,
-            ))],
+            )))],
         );
         let backend = CachedSshBackend::new(applet.clone());
 

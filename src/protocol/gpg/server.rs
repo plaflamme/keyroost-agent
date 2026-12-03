@@ -8,7 +8,8 @@ use keyroost_transport::TransportError;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tracing::{debug, trace, warn};
 
-use crate::{
+use smith_core::{
+    Error,
     assuan::{
         GPG_ERR_BAD_PIN, GPG_ERR_CANCELED, GPG_ERR_INV_DATA, GPG_ERR_NO_DATA, GPG_ERR_NO_SECKEY,
         GPG_ERR_NOT_IMPLEMENTED, GPG_ERR_SOURCE_GPGAGENT, GPG_ERR_UNKNOWN_COMMAND, MAX_LINE_LEN,
@@ -17,14 +18,15 @@ use crate::{
     card::{CardOperationOutcome, Serial},
     idle::IdleTracker,
     pinentry::{PinProvider, PinentryEnv},
-    protocol::gpg::{
-        GpgCachedKey, GpgCardBackend, GpgKeyCache,
-        keygrip::{Keygrip, compute_keygrip},
-        scd,
-        sexp::{
-            EncVal, Sexp, encode_decrypt_value, encode_ecdsa_sig, encode_eddsa_sig, encode_rsa_sig,
-            parse_enc_val,
-        },
+};
+
+use crate::protocol::gpg::{
+    GpgCachedKey, GpgCardBackend, GpgKeyCache,
+    keygrip::{Keygrip, compute_keygrip},
+    scd,
+    sexp::{
+        EncVal, Sexp, encode_decrypt_value, encode_ecdsa_sig, encode_eddsa_sig, encode_rsa_sig,
+        parse_enc_val,
     },
 };
 
@@ -869,7 +871,7 @@ async fn execute_sign<C: GpgCardBackend>(
             || first_attempt
                 .as_ref()
                 .err()
-                .is_some_and(crate::Error::is_transport_error));
+                .is_some_and(Error::is_transport_error));
 
     if !should_rescan {
         let outcome = first_attempt.map_err(|err| map_card_error(&err))?;
@@ -1168,7 +1170,7 @@ async fn execute_decrypt<C: GpgCardBackend>(
 
 enum DecryptOpError {
     InvalidData(&'static str),
-    Card(crate::Error),
+    Card(Error),
 }
 
 impl DecryptOpError {
@@ -1272,7 +1274,7 @@ fn normalize_rsa_cryptogram(raw: &[u8], n_bits: u16) -> Result<Cow<'_, [u8]>, &'
 async fn lookup_or_scan_key<C: GpgCardBackend>(
     ctx: &ServerContext<C>,
     keygrip: Keygrip,
-) -> Result<Option<(GpgCachedKey, bool)>, crate::Error> {
+) -> Result<Option<(GpgCachedKey, bool)>, Error> {
     if let Some(cached) = ctx.key_cache.get(&keygrip) {
         trace!(keygrip = %keygrip, slot = ?cached.slot, "GPG key cache hit");
         return Ok(Some((cached, true)));
@@ -1288,7 +1290,7 @@ async fn lookup_or_scan_key<C: GpgCardBackend>(
 
 async fn scan_keys<C: GpgCardBackend>(
     ctx: &ServerContext<C>,
-) -> Result<Vec<(Keygrip, GpgCachedKey)>, crate::Error> {
+) -> Result<Vec<(Keygrip, GpgCachedKey)>, Error> {
     trace!(slots = ?GPG_OPENPGP_SLOTS, "scanning OpenPGP card keys");
     let raw_keys = ctx.card.list_keys(&GPG_OPENPGP_SLOTS).await?;
     let mut entries = Vec::with_capacity(raw_keys.len());
@@ -1497,8 +1499,8 @@ pub(super) async fn send_data_bytes<W: AsyncWrite + Unpin>(
     Ok(())
 }
 
-pub(super) fn map_card_error(err: &crate::Error) -> (u32, String) {
-    if let crate::Error::Other(inner) = err
+pub(super) fn map_card_error(err: &Error) -> (u32, String) {
+    if let Error::Other(inner) = err
         && let Some(transport_err) = inner.downcast_ref::<TransportError>()
     {
         match transport_err {
@@ -1520,12 +1522,12 @@ pub(super) fn map_card_error(err: &crate::Error) -> (u32, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::card::OpenPgpKeyInfo;
-    use crate::pin_cache::MemoryCachedPinProvider;
-    use crate::pinentry::{Applet, DirectPinProvider, SystemPinentry};
     use crate::protocol::gpg::test_support::MockCard;
     use keyroost_openpgp::{PublicKey, RsaAttributes, RsaImportFormat};
-    use ssh_agent_lib::secrecy::SecretBox;
+    use smith_core::card::OpenPgpKeyInfo;
+    use smith_core::pin_cache::MemoryCachedPinProvider;
+    use smith_core::pinentry::{Applet, DirectPinProvider, SystemPinentry};
+    use smith_core::secrecy::SecretBox;
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -2318,11 +2320,9 @@ mod tests {
         let (ed_info, ed_kg) = ed25519_key_info(KeyCrt::Sign, 5);
         let card = MockCard::new(vec![ed_info]);
         card.push_sign(Ok(CardOperationOutcome::UserCancelled));
-        card.push_sign(Err(crate::Error::from(
-            TransportError::OpenPgpPinRejected {
-                tries_remaining: Some(2),
-            },
-        )));
+        card.push_sign(Err(Error::from(TransportError::OpenPgpPinRejected {
+            tries_remaining: Some(2),
+        })));
 
         let (mut client, handle) = spawn_server(
             card,

@@ -5,27 +5,28 @@ use tokio::sync::Notify;
 use tracing::info;
 
 #[derive(Clone, Default)]
-pub(crate) struct IdleTracker {
+pub struct IdleTracker {
     activity: Arc<Notify>,
 }
 
 impl IdleTracker {
-    pub(crate) fn new() -> Self {
+    #[must_use]
+    pub fn new() -> Self {
         Self {
             activity: Arc::new(Notify::new()),
         }
     }
 
-    pub(crate) fn record_activity(&self) {
+    pub fn record_activity(&self) {
         self.activity.notify_one();
     }
 
-    pub(crate) async fn wait_for_activity(&self) {
+    pub async fn wait_for_activity(&self) {
         self.activity.notified().await;
     }
 }
 
-pub(crate) struct AbortOnDrop(pub(crate) tokio::task::JoinHandle<()>);
+pub struct AbortOnDrop(pub tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -33,7 +34,7 @@ impl Drop for AbortOnDrop {
     }
 }
 
-pub(crate) async fn wait_for_idle_exit(tracker: &IdleTracker, timeout: Duration) {
+pub async fn wait_for_idle_exit(tracker: &IdleTracker, timeout: Duration) {
     loop {
         tokio::select! {
             biased;
@@ -43,7 +44,7 @@ pub(crate) async fn wait_for_idle_exit(tracker: &IdleTracker, timeout: Duration)
     }
 }
 
-pub(crate) async fn run_idle_disconnect_loop<F, Fut>(
+pub async fn run_idle_disconnect_loop<F, Fut>(
     tracker: IdleTracker,
     timeout: Duration,
     mut on_idle: F,
@@ -67,7 +68,12 @@ pub(crate) async fn run_idle_disconnect_loop<F, Fut>(
     }
 }
 
-pub(crate) async fn run_with_idle_exit<Fut, F, IdleFut>(
+/// Run `server` until it finishes or the idle timeout elapses, running `on_idle` on shutdown.
+///
+/// # Errors
+///
+/// Returns any I/O error raised by `server`.
+pub async fn run_with_idle_exit<Fut, F, IdleFut>(
     server: Fut,
     tracker: &IdleTracker,
     timeout: Duration,

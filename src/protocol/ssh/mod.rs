@@ -1,4 +1,5 @@
 pub(crate) mod backend;
+pub(crate) mod error;
 pub(crate) mod openpgp;
 pub(crate) mod piv;
 pub(crate) mod session_bind;
@@ -16,16 +17,11 @@ use ssh_agent_lib::{
 use tokio::net::UnixListener;
 use tracing::{debug, trace, warn};
 
-use crate::{
-    idle::IdleTracker,
-    pinentry::PinProvider,
-    protocol::{
-        BoxFuture, ProtocolAgent,
-        ssh::{
-            backend::{SignOutcome, SshBackend},
-            session_bind::{SessionBindings, decode_session_bind},
-        },
-    },
+use smith_core::{BoxFuture, ProtocolAgent, idle::IdleTracker, pinentry::PinProvider};
+
+use crate::protocol::ssh::{
+    backend::{SignOutcome, SshBackend},
+    session_bind::{SessionBindings, decode_session_bind},
 };
 
 pub(crate) struct SshAgent {
@@ -248,18 +244,19 @@ fn format_credential(credential: &PublicCredential) -> String {
 mod tests {
     use super::{
         AgentError, Extension, Identity, MessageExtension, PublicCredential, QueryResponse,
-        SessionBind, SignOutcome, SignRequest, SshAgent, SshBackend, format_credential,
+        SessionBind, SignOutcome, SignRequest, SshAgent, SshBackend, error::SshError,
+        format_credential,
     };
-    use crate::{
+    use smith_core::{
         ConnectionMode,
-        card::{OpenPgpCard, PivCard, Serial},
+        card::{CardFilter, OpenPgpCard, PivCard, Serial},
         idle::IdleTracker,
         pin_cache::MemoryCachedPinProvider,
         pinentry::{Applet, DirectPinProvider, PinProvider, SystemPinentry},
+        secrecy::SecretBox,
     };
     use ssh_agent_lib::{
         agent::Session,
-        secrecy::SecretBox,
         ssh_key::{
             Algorithm, HashAlg, Signature,
             public::{Ed25519PublicKey, KeyData},
@@ -341,7 +338,7 @@ mod tests {
             self.cached.lock().unwrap().contains(credential)
         }
 
-        async fn request_identities(&self) -> Result<Vec<Identity>, crate::Error> {
+        async fn request_identities(&self) -> Result<Vec<Identity>, SshError> {
             Ok(self.identities.clone())
         }
 
@@ -350,7 +347,7 @@ mod tests {
             _credential: &PublicCredential,
             _data: &[u8],
             _rsa_sig_hash: Option<HashAlg>,
-        ) -> Result<SignOutcome, crate::Error> {
+        ) -> Result<SignOutcome, SshError> {
             self.sign_calls.lock().unwrap().push(self.name);
             Ok(match &self.sign_behavior {
                 MockSignBehavior::Signed(sig) => SignOutcome::Signed(sig.clone()),
@@ -381,7 +378,7 @@ mod tests {
 
     fn mock_piv_applet() -> Arc<dyn SshBackend> {
         Arc::new(super::backend::CachedSshBackend::new(PivCard::new(
-            crate::card::CardFilter::new(Some("mock-reader".to_owned()), None),
+            CardFilter::new(Some("mock-reader".to_owned()), None),
             None,
             default_pin_provider(),
             ConnectionMode::Persistent,
@@ -390,7 +387,7 @@ mod tests {
 
     fn mock_openpgp_applet() -> Arc<dyn SshBackend> {
         Arc::new(super::backend::CachedSshBackend::new(OpenPgpCard::new(
-            crate::card::CardFilter::new(Some("mock-reader".to_owned()), None),
+            CardFilter::new(Some("mock-reader".to_owned()), None),
             default_pin_provider(),
             ConnectionMode::Persistent,
         )))

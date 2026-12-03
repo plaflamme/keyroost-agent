@@ -20,6 +20,11 @@ pub(super) fn dedup_slots(slots: Vec<Slot>) -> Vec<Slot> {
     deduped
 }
 
+/// Parse a PIV slot identifier or name into a [`Slot`].
+///
+/// # Errors
+///
+/// Returns an error message if `s` is empty or not a recognized PIV slot identifier.
 pub fn parse_slot(s: &str) -> Result<Slot, String> {
     let trimmed = s.trim();
     if trimmed.is_empty() {
@@ -37,7 +42,8 @@ pub fn parse_slot(s: &str) -> Result<Slot, String> {
             0x9C => Ok(Slot::Signature),
             0x9D => Ok(Slot::KeyManagement),
             0x9E => Ok(Slot::CardAuthentication),
-            0x82..=0x95 => Ok(Slot::retired(key_ref - 0x81).expect("0x82..=0x95 maps to 1..=20")),
+            0x82..=0x95 => Slot::retired(key_ref - 0x81)
+                .ok_or_else(|| format!("invalid PIV retired slot 0x{key_ref:02x}")),
             _ => Err(format!(
                 "invalid PIV slot '{s}': unknown hex slot ID 0x{key_ref:02x} (expected 9a, 9c, 9d, 9e, or 82-95)"
             )),

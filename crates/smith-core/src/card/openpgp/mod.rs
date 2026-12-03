@@ -30,36 +30,32 @@ use session::{
 
 #[derive(Clone, Debug)]
 pub struct OpenPgpKeyInfo {
-    pub(crate) slot: KeyCrt,
-    pub(crate) attrs: AlgorithmAttributes,
-    pub(crate) public_key: PublicKey,
-    #[allow(dead_code)]
-    pub(crate) fingerprint: [u8; 20],
-    pub(crate) aid: Vec<u8>,
-    #[allow(dead_code)]
-    pub(crate) serial: Option<u32>,
-    pub(crate) full_serial: Serial,
+    pub slot: KeyCrt,
+    pub attrs: AlgorithmAttributes,
+    pub public_key: PublicKey,
+    pub fingerprint: [u8; 20],
+    pub aid: Vec<u8>,
+    pub serial: Option<u32>,
+    pub full_serial: Serial,
 }
 
 /// Read-only snapshot of an `OpenPGP` card's status metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenPgpCardStatus {
-    pub(crate) reader: String,
-    pub(crate) aid: Vec<u8>,
-    pub(crate) sig_attrs: Vec<u8>,
-    pub(crate) dec_attrs: Vec<u8>,
-    pub(crate) aut_attrs: Vec<u8>,
-    pub(crate) fingerprint_sig: [u8; 20],
-    pub(crate) fingerprint_dec: [u8; 20],
-    pub(crate) fingerprint_aut: [u8; 20],
-    pub(crate) tries_pw1: u8,
-    pub(crate) tries_rc: u8,
-    pub(crate) tries_pw3: u8,
-    pub(crate) signature_count: Option<u32>,
-    #[allow(dead_code)]
-    pub(crate) serial: Option<u32>,
-    #[allow(dead_code)]
-    pub(crate) full_serial: Serial,
+    pub reader: String,
+    pub aid: Vec<u8>,
+    pub sig_attrs: Vec<u8>,
+    pub dec_attrs: Vec<u8>,
+    pub aut_attrs: Vec<u8>,
+    pub fingerprint_sig: [u8; 20],
+    pub fingerprint_dec: [u8; 20],
+    pub fingerprint_aut: [u8; 20],
+    pub tries_pw1: u8,
+    pub tries_rc: u8,
+    pub tries_pw3: u8,
+    pub signature_count: Option<u32>,
+    pub serial: Option<u32>,
+    pub full_serial: Serial,
 }
 
 impl OpenPgpCardStatus {
@@ -285,7 +281,8 @@ pub struct OpenPgpCard {
 }
 
 impl OpenPgpCard {
-    pub(crate) fn new(
+    #[must_use]
+    pub fn new(
         filter: CardFilter,
         pin_provider: Arc<dyn PinProvider>,
         connection_mode: ConnectionMode,
@@ -313,7 +310,7 @@ impl OpenPgpCard {
         }
     }
 
-    pub(crate) async fn disconnect(&self) {
+    pub async fn disconnect(&self) {
         self.executor.disconnect().await;
     }
 
@@ -331,7 +328,12 @@ impl OpenPgpCard {
         list_keys_in_session(&mut session, &status_view, slots)
     }
 
-    pub(crate) fn list_keys_ephemeral(
+    /// List `OpenPGP` keys across matching readers using ephemeral PC/SC sessions.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if listing PC/SC readers fails.
+    pub fn list_keys_ephemeral(
         filter: &CardFilter,
         slots: &[KeyCrt],
     ) -> Result<Vec<OpenPgpKeyInfo>, crate::Error> {
@@ -354,7 +356,12 @@ impl OpenPgpCard {
         Ok(all_keys)
     }
 
-    pub(crate) fn probe_card_matching(filter: &CardFilter) -> Result<bool, crate::Error> {
+    /// Check whether any `OpenPGP` applet matching `filter` is present.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if listing PC/SC readers fails.
+    pub fn probe_card_matching(filter: &CardFilter) -> Result<bool, crate::Error> {
         let readers = SystemReaderDiscovery.matching_readers(filter.reader_filter.as_deref())?;
         for reader in readers {
             match OpenPgpSession::open(&reader)
@@ -382,11 +389,21 @@ impl OpenPgpCard {
         Ok(false)
     }
 
-    pub(crate) fn probe_keys(filter: &CardFilter, slots: &[KeyCrt]) -> Result<bool, crate::Error> {
+    /// Check whether any `OpenPGP` applet matching `filter` has a key in `slots`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if listing PC/SC readers fails.
+    pub fn probe_keys(filter: &CardFilter, slots: &[KeyCrt]) -> Result<bool, crate::Error> {
         Self::list_keys_ephemeral(filter, slots).map(|keys| !keys.is_empty())
     }
 
-    pub(crate) async fn card_status(&self) -> Result<OpenPgpCardStatus, crate::Error> {
+    /// Read status metadata from the first matching `OpenPGP` card.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if no matching `OpenPGP` card is found or PC/SC communication fails.
+    pub async fn card_status(&self) -> Result<OpenPgpCardStatus, crate::Error> {
         let readers = self.executor.matching_readers().await?;
         for reader in readers {
             match self
@@ -415,10 +432,12 @@ impl OpenPgpCard {
         Err(TransportError::NoOpenPgpApplet.into())
     }
 
-    pub(crate) async fn list_keys(
-        &self,
-        slots: &[KeyCrt],
-    ) -> Result<Vec<OpenPgpKeyInfo>, crate::Error> {
+    /// List `OpenPGP` keys in `slots` across matching readers.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if communicating with PC/SC fails.
+    pub async fn list_keys(&self, slots: &[KeyCrt]) -> Result<Vec<OpenPgpKeyInfo>, crate::Error> {
         tracing::debug!(
             connection_mode = ?self.executor.connection_mode(),
             "requesting OpenPGP keys"
@@ -431,7 +450,12 @@ impl OpenPgpCard {
             .await
     }
 
-    pub(crate) async fn sign_raw(
+    /// Sign `data` using `slot` on the `OpenPGP` card identified by `expected_serial`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if communicating with PC/SC or verifying the PIN fails.
+    pub async fn sign_raw(
         &self,
         slot: KeyCrt,
         expected_serial: Serial,
@@ -451,7 +475,12 @@ impl OpenPgpCard {
             .await
     }
 
-    pub(crate) async fn decrypt_rsa(
+    /// Decrypt an RSA `cryptogram` on the `OpenPGP` card identified by `expected_serial`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if communicating with PC/SC or verifying the PIN fails.
+    pub async fn decrypt_rsa(
         &self,
         expected_serial: Serial,
         cryptogram: &[u8],
@@ -471,7 +500,12 @@ impl OpenPgpCard {
             .await
     }
 
-    pub(crate) async fn decrypt_ecdh(
+    /// Perform ECDH decryption with `ephemeral_point` on the `OpenPGP` card identified by `expected_serial`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if communicating with PC/SC or verifying the PIN fails.
+    pub async fn decrypt_ecdh(
         &self,
         expected_serial: Serial,
         ephemeral_point: &[u8],

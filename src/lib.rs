@@ -15,30 +15,25 @@ use tokio::net::UnixListener;
 use tokio::task::JoinSet;
 use tracing::debug;
 
-mod assuan;
-mod card;
-mod error;
-mod idle;
-mod pin_cache;
-mod pinentry;
 mod protocol;
 
-pub use crate::card::Serial;
-pub(crate) use crate::error::Error;
-use crate::{
-    card::{OpenPgpCard, PivCard},
-    idle::{AbortOnDrop, IdleTracker, run_idle_disconnect_loop, run_with_idle_exit},
-    protocol::{
-        AgentContext, ProtocolAgent,
-        gpg::{GPG_OPENPGP_SLOTS, GpgAgent},
-        ssh::{
-            SshAgent,
-            backend::{CachedSshBackend, SshBackend},
-            openpgp as ssh_openpgp, piv as ssh_piv,
-        },
+use crate::protocol::{
+    gpg::{GPG_OPENPGP_SLOTS, GpgAgent},
+    ssh::{
+        SshAgent,
+        backend::{CachedSshBackend, SshBackend},
+        openpgp as ssh_openpgp, piv as ssh_piv,
     },
 };
 pub use keyroost_piv::Slot as PivSlot;
+pub use smith_core::card::Serial;
+use smith_core::{
+    AgentContext, ProtocolAgent,
+    card::{self, OpenPgpCard, PivCard},
+    idle::{AbortOnDrop, IdleTracker, run_idle_disconnect_loop, run_with_idle_exit},
+    pin_cache, pinentry,
+};
+pub use smith_core::{ConnectionMode, PinCacheStrategy};
 
 /// Default GPG agent version reported for `GETINFO version` and `SCD GETINFO version`.
 pub const DEFAULT_GPG_VERSION: &str = protocol::gpg::DEFAULT_AGENT_VERSION;
@@ -414,33 +409,6 @@ pub fn parse_serial(s: &str) -> Result<Serial, String> {
 /// Returns an error message if `s` is not a recognized PIV slot identifier.
 pub fn parse_piv_slot(s: &str) -> Result<PivSlot, String> {
     card::parse_piv_slot(s)
-}
-
-/// Strategy for managing PC/SC connections to a smart-card applet.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ConnectionMode {
-    /// Keep a persistent connection open to a single applet so on-card PIN verification persists.
-    Persistent,
-    /// Open a fresh connection per operation.
-    #[default]
-    Ephemeral,
-}
-
-/// Strategy for caching smart-card PINs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PinCacheStrategy {
-    /// Do not cache PINs; prompt on every card verification.
-    #[default]
-    None,
-    /// Cache PINs in process memory for the configured TTL.
-    Memory {
-        /// Sliding time-to-live refreshed on each successful cached PIN verification.
-        ttl: Duration,
-        /// Optional absolute maximum lifetime from initial PIN entry (`None` or zero means no cap).
-        max_ttl: Option<Duration>,
-    },
-    /// Delegate PIN caching to `pinentry`'s external password cache (OS keyring).
-    Pinentry,
 }
 
 /// Configuration options for running `smith-agent` (SSH, GPG, or both protocols).

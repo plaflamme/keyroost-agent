@@ -12,11 +12,12 @@ use ssh_agent_lib::{
     },
 };
 
-use crate::{
+use smith_core::{
     card::{CardFilter, CardOperationOutcome, PivCard, PivKeyInfo, Serial},
     pinentry::Applet,
-    protocol::ssh::backend::SshApplet,
 };
+
+use crate::protocol::ssh::{backend::SshApplet, error::SshError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PivCachedIdentity {
@@ -28,7 +29,7 @@ pub(crate) struct PivCachedIdentity {
 pub(crate) fn probe_identities(
     filter: &CardFilter,
     slots: Option<&[Slot]>,
-) -> Result<bool, crate::Error> {
+) -> Result<bool, SshError> {
     let keys = PivCard::list_keys_ephemeral(filter, slots)?;
     Ok(keys.into_iter().any(|key| key_to_identity(key).is_ok()))
 }
@@ -48,7 +49,7 @@ impl SshApplet for PivCard {
     async fn list_identities(
         &self,
         refresh: bool,
-    ) -> Result<Vec<(Identity, Self::Meta)>, crate::Error> {
+    ) -> Result<Vec<(Identity, Self::Meta)>, SshError> {
         let keys = if refresh {
             self.refresh_and_list_keys().await?
         } else {
@@ -63,7 +64,7 @@ impl SshApplet for PivCard {
         _check_serial: bool,
         data: &[u8],
         rsa_sig_hash: Option<HashAlg>,
-    ) -> Result<CardOperationOutcome<Signature>, crate::Error> {
+    ) -> Result<CardOperationOutcome<Signature>, SshError> {
         let Some(prepared) = prepare_sign_input(meta.key_alg, data)? else {
             return Ok(CardOperationOutcome::NotFound);
         };
@@ -98,7 +99,7 @@ fn keys_to_identities(keys: Vec<PivKeyInfo>) -> Vec<(Identity, PivCachedIdentity
     identities
 }
 
-fn key_to_identity(key: PivKeyInfo) -> Result<(Identity, PivCachedIdentity), crate::Error> {
+fn key_to_identity(key: PivKeyInfo) -> Result<(Identity, PivCachedIdentity), SshError> {
     let credential = ssh_public_credentials(key.key_alg, key.public_key)?;
     let comment = format!(
         "{}:{}:{:02X}",
@@ -118,11 +119,11 @@ fn key_to_identity(key: PivKeyInfo) -> Result<(Identity, PivCachedIdentity), cra
     Ok((identity, meta))
 }
 
-fn prepare_sign_input(key_alg: KeyAlg, data: &[u8]) -> Result<Option<Vec<u8>>, crate::Error> {
+fn prepare_sign_input(key_alg: KeyAlg, data: &[u8]) -> Result<Option<Vec<u8>>, SshError> {
     let sig_hash = match keyroost_piv::x509::signature_hash(key_alg) {
         Ok(sig_hash) => sig_hash,
         Err(X509Error::UnsupportedAlgorithm) => return Ok(None),
-        Err(other) => return Err(crate::Error::Other(Box::new(other))),
+        Err(other) => return Err(SshError::other(other)),
     };
 
     let prepared = match sig_hash {
@@ -138,7 +139,7 @@ fn encode_signature(
     key_alg: KeyAlg,
     signature: &[u8],
     rsa_sig_hash: Option<HashAlg>,
-) -> Result<Signature, crate::Error> {
+) -> Result<Signature, SshError> {
     match key_alg {
         KeyAlg::EccP256 => Ok(Signature::try_from(
             ecdsa::Signature::<p256::NistP256>::from_der(signature)?,
@@ -156,9 +157,9 @@ fn encode_signature(
                 Some(HashAlg::Sha512) => sha2::Sha512::digest(signature).to_vec(),
                 None => signature.to_vec(),
                 Some(other) => {
-                    return Err(crate::Error::Other(
-                        format!("Unsupported RSA hash algorithm {other}").into(),
-                    ));
+                    return Err(SshError::other(format!(
+                        "Unsupported RSA hash algorithm {other}"
+                    )));
                 }
             };
             Ok(Signature::new(
@@ -166,16 +167,14 @@ fn encode_signature(
                 signature,
             )?)
         }
-        KeyAlg::X25519 => Err(crate::Error::Other(
-            "Unsupported signature algorithm X25519".into(),
-        )),
+        KeyAlg::X25519 => Err(SshError::other("Unsupported signature algorithm X25519")),
     }
 }
 
 fn ssh_public_credentials(
     key_alg: KeyAlg,
     public_key: PublicKey,
-) -> Result<PublicCredential, crate::Error> {
+) -> Result<PublicCredential, SshError> {
     let key_data = match public_key {
         PublicKey::Rsa { modulus, exponent } => KeyData::Rsa(RsaPublicKey {
             n: Mpint::from_positive_bytes(&modulus)?,
@@ -193,12 +192,12 @@ fn ssh_public_credentials(
             }
             KeyAlg::Ed25519 => KeyData::Ed25519(Ed25519PublicKey::try_from(point.as_slice())?),
             KeyAlg::Rsa1024 | KeyAlg::Rsa2048 | KeyAlg::Rsa3072 | KeyAlg::Rsa4096 => {
-                return Err(crate::Error::Other(
-                    format!("Invalid KeyAlg {key_alg:?} and for PublicKey::Ecc").into(),
-                ));
+                return Err(SshError::other(format!(
+                    "Invalid KeyAlg {key_alg:?} and for PublicKey::Ecc"
+                )));
             }
             KeyAlg::X25519 => {
-                return Err(crate::Error::SshKey(
+                return Err(SshError::SshKey(
                     ssh_agent_lib::ssh_key::Error::AlgorithmUnknown,
                 ));
             }

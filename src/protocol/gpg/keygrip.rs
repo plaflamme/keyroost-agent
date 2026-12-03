@@ -3,6 +3,7 @@ use std::str::FromStr;
 
 use keyroost_openpgp::{AlgorithmAttributes, Curve, PublicKey};
 use sha1::{Digest, Sha1};
+use smith_core::Error;
 
 /// A 20-byte libgcrypt keygrip (SHA-1 digest of canonical public-key parameters).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -26,12 +27,12 @@ impl fmt::Display for Keygrip {
 }
 
 impl FromStr for Keygrip {
-    type Err = crate::Error;
+    type Err = Error;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let bytes = s.as_bytes();
         if bytes.len() != 40 {
-            return Err(crate::Error::Other(
+            return Err(Error::Other(
                 format!(
                     "invalid keygrip length: expected 40 hex chars, got {}",
                     s.len()
@@ -51,12 +52,12 @@ impl FromStr for Keygrip {
     }
 }
 
-fn decode_hex_nibble(b: u8) -> Result<u8, crate::Error> {
+fn decode_hex_nibble(b: u8) -> Result<u8, Error> {
     match b {
         b'0'..=b'9' => Ok(b - b'0'),
         b'a'..=b'f' => Ok(b - b'a' + 10),
         b'A'..=b'F' => Ok(b - b'A' + 10),
-        _ => Err(crate::Error::Other(
+        _ => Err(Error::Other(
             format!("invalid hex character in keygrip: 0x{b:02x}").into(),
         )),
     }
@@ -77,25 +78,25 @@ fn decode_hex_nibble(b: u8) -> Result<u8, crate::Error> {
 pub(crate) fn compute_keygrip(
     attrs: AlgorithmAttributes,
     pubkey: &PublicKey,
-) -> Result<Keygrip, crate::Error> {
+) -> Result<Keygrip, Error> {
     match (attrs, pubkey) {
         (AlgorithmAttributes::Rsa(_), PublicKey::Rsa { modulus, .. }) => rsa_keygrip(modulus),
         (AlgorithmAttributes::Ecc { curve, .. }, PublicKey::Ecc { point }) => {
             ecc_keygrip(curve, point)
         }
-        (AlgorithmAttributes::Rsa(_), PublicKey::Ecc { .. }) => Err(crate::Error::Other(
+        (AlgorithmAttributes::Rsa(_), PublicKey::Ecc { .. }) => Err(Error::Other(
             "algorithm attributes specify RSA but public key is ECC".into(),
         )),
-        (AlgorithmAttributes::Ecc { .. }, PublicKey::Rsa { .. }) => Err(crate::Error::Other(
+        (AlgorithmAttributes::Ecc { .. }, PublicKey::Rsa { .. }) => Err(Error::Other(
             "algorithm attributes specify ECC but public key is RSA".into(),
         )),
     }
 }
 
-fn rsa_keygrip(modulus: &[u8]) -> Result<Keygrip, crate::Error> {
+fn rsa_keygrip(modulus: &[u8]) -> Result<Keygrip, Error> {
     let stripped = strip_leading_zeros(modulus);
     if stripped.is_empty() {
-        return Err(crate::Error::Other(
+        return Err(Error::Other(
             "RSA public key modulus is empty or zero".into(),
         ));
     }
@@ -109,7 +110,7 @@ fn rsa_keygrip(modulus: &[u8]) -> Result<Keygrip, crate::Error> {
     Ok(Keygrip(hasher.finalize().into()))
 }
 
-fn ecc_keygrip(curve: Curve, point: &[u8]) -> Result<Keygrip, crate::Error> {
+fn ecc_keygrip(curve: Curve, point: &[u8]) -> Result<Keygrip, Error> {
     let q = normalize_ecc_point(curve, point)?;
     let params = curve_params(curve);
 
@@ -123,14 +124,14 @@ fn ecc_keygrip(curve: Curve, point: &[u8]) -> Result<Keygrip, crate::Error> {
     Ok(Keygrip(hasher.finalize().into()))
 }
 
-fn normalize_ecc_point(curve: Curve, point: &[u8]) -> Result<&[u8], crate::Error> {
+fn normalize_ecc_point(curve: Curve, point: &[u8]) -> Result<&[u8], Error> {
     if curve.is_25519() {
         // Cards surface raw 32-byte points; OpenPGP wire packets prepend 0x40.
         // libgcrypt hashes the raw 32-byte point without the 0x40 prefix.
         return match point {
             [0x40, rest @ ..] if rest.len() == 32 => Ok(rest),
             _ if point.len() == 32 => Ok(point),
-            _ => Err(crate::Error::Other(
+            _ => Err(Error::Other(
                 format!(
                     "invalid {} public point length: expected 32 bytes (or 33 with 0x40 prefix), got {}",
                     curve.label(),
@@ -143,7 +144,7 @@ fn normalize_ecc_point(curve: Curve, point: &[u8]) -> Result<&[u8], crate::Error
 
     let expected_len = 1 + 2 * curve.field_len();
     if point.len() != expected_len || point.first() != Some(&0x04) {
-        return Err(crate::Error::Other(
+        return Err(Error::Other(
             format!(
                 "invalid {} public point: expected {expected_len}-byte uncompressed point (0x04 prefix), got {} bytes",
                 curve.label(),

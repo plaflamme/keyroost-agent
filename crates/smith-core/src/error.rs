@@ -2,17 +2,17 @@ use std::fmt::Display;
 
 use keyroost_piv::{x509::X509Error, x509_parse::X509ParseError};
 use keyroost_transport::TransportError;
-use ssh_agent_lib::{proto::Error as ProtoError, ssh_key};
 
+/// Core error type for smart-card, pinentry, and I/O operations.
 #[non_exhaustive]
 #[derive(Debug)]
-pub(crate) enum Error {
-    /// An IO error
+pub enum Error {
+    /// An I/O error.
     Io(std::io::Error),
-    SshKey(ssh_key::Error),
-    Signature(signature::Error),
+    /// Any other boxed error (transport, X.509, protocol, or card error).
     Other(Box<dyn std::error::Error + Send + Sync + 'static>),
-    #[cfg(test)]
+    /// Synthetic transport error used in unit tests.
+    #[cfg(any(test, feature = "test-support"))]
     MockTransport,
 }
 
@@ -21,8 +21,9 @@ impl Error {
     /// transport (e.g. card removed, card reset, reader unavailable), meaning
     /// any persistent card session should be torn down and reopened on the next
     /// request.
-    pub(crate) fn is_transport_error(&self) -> bool {
-        #[cfg(test)]
+    #[must_use]
+    pub fn is_transport_error(&self) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
         if matches!(self, Self::MockTransport) {
             return true;
         }
@@ -40,10 +41,8 @@ impl Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Io(error) => write!(f, "{error}"),
-            Self::SshKey(error) => write!(f, "{error}"),
-            Self::Signature(error) => write!(f, "{error}"),
             Self::Other(other) => write!(f, "{other}"),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::MockTransport => write!(f, "mock transport error"),
         }
     }
@@ -54,24 +53,6 @@ impl std::error::Error for Error {}
 impl From<std::io::Error> for Error {
     fn from(value: std::io::Error) -> Self {
         Self::Io(value)
-    }
-}
-
-impl From<ssh_agent_lib::ssh_key::Error> for Error {
-    fn from(value: ssh_agent_lib::ssh_key::Error) -> Self {
-        Error::SshKey(value)
-    }
-}
-
-impl From<ssh_agent_lib::ssh_key::sec1::Error> for Error {
-    fn from(value: ssh_agent_lib::ssh_key::sec1::Error) -> Self {
-        Error::SshKey(ssh_key::Error::Ecdsa(value))
-    }
-}
-
-impl From<signature::Error> for Error {
-    fn from(value: signature::Error) -> Self {
-        Self::Signature(value)
     }
 }
 
@@ -90,25 +71,6 @@ impl From<X509Error> for Error {
 impl From<X509ParseError> for Error {
     fn from(value: X509ParseError) -> Self {
         Self::Other(Box::new(value))
-    }
-}
-
-impl From<Error> for ssh_agent_lib::error::AgentError {
-    fn from(value: Error) -> Self {
-        match value {
-            Error::Io(error) => ssh_agent_lib::error::AgentError::IO(error),
-            Error::SshKey(error) => {
-                ssh_agent_lib::error::AgentError::Proto(ProtoError::SshKey(error))
-            }
-            Error::Signature(error) => {
-                ssh_agent_lib::error::AgentError::Proto(ProtoError::SshSignature(error))
-            }
-            Error::Other(error) => ssh_agent_lib::error::AgentError::Other(error),
-            #[cfg(test)]
-            Error::MockTransport => {
-                ssh_agent_lib::error::AgentError::Other("mock transport error".into())
-            }
-        }
     }
 }
 

@@ -1347,17 +1347,14 @@ checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
 name = "smith-agent"
 version = "0.1.0"
 dependencies = [
- "aes-gcm",
  "clap",
  "clap-verbosity-flag",
  "ecdsa",
- "getrandom",
  "keyroost-openpgp",
  "keyroost-piv",
  "keyroost-transport",
  "libc",
  "libsystemd",
- "memmap2",
  "p256",
  "p384",
  "p521",
@@ -1366,10 +1363,27 @@ dependencies = [
  "sha1",
  "sha2",
  "signature",
+ "smith-core",
  "ssh-agent-lib",
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "smith-core"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "getrandom",
+ "keyroost-openpgp",
+ "keyroost-piv",
+ "keyroost-transport",
+ "memmap2",
+ "secrecy",
+ "sha2",
+ "tokio",
+ "tracing",
  "zeroize",
 ]
 

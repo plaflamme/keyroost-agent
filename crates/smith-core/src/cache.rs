@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
-pub(super) struct Cache<K, V> {
+pub struct Cache<K, V> {
     entries: Arc<Mutex<Vec<(K, V)>>>,
 }
 
@@ -19,13 +19,15 @@ impl<K, V> Default for Cache<K, V> {
 }
 
 impl<K, V> Cache<K, V> {
-    pub(super) fn new() -> Self {
+    #[must_use]
+    pub fn new() -> Self {
         Self {
             entries: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
-    pub(super) fn get(&self, key: &K) -> Option<V>
+    #[must_use]
+    pub fn get(&self, key: &K) -> Option<V>
     where
         K: PartialEq,
         V: Clone,
@@ -37,13 +39,13 @@ impl<K, V> Cache<K, V> {
             .map(|(_, value)| value.clone())
     }
 
-    pub(super) fn replace(&self, items: impl IntoIterator<Item = (K, V)>) {
+    pub fn replace(&self, items: impl IntoIterator<Item = (K, V)>) {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         entries.clear();
         entries.extend(items);
     }
 
-    pub(super) fn clear(&self) {
+    pub fn clear(&self) {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         entries.clear();
     }

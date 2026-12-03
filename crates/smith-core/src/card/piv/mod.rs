@@ -31,10 +31,10 @@ use slots::{dedup_slots, default_slots};
 
 #[derive(Clone, Debug)]
 pub struct PivKeyInfo {
-    pub(crate) slot: Slot,
-    pub(crate) key_alg: KeyAlg,
-    pub(crate) public_key: PublicKey,
-    pub(crate) serial: Serial,
+    pub slot: Slot,
+    pub key_alg: KeyAlg,
+    pub public_key: PublicKey,
+    pub serial: Serial,
 }
 
 #[derive(Clone)]
@@ -193,7 +193,8 @@ pub struct PivCard {
 }
 
 impl PivCard {
-    pub(crate) fn new(
+    #[must_use]
+    pub fn new(
         filter: CardFilter,
         slots: Option<Vec<Slot>>,
         pin_provider: Arc<dyn PinProvider>,
@@ -233,7 +234,7 @@ impl PivCard {
         }
     }
 
-    pub(crate) async fn disconnect(&self) {
+    pub async fn disconnect(&self) {
         self.executor.disconnect().await;
     }
 
@@ -256,7 +257,12 @@ impl PivCard {
         })
     }
 
-    pub(crate) fn list_keys_ephemeral(
+    /// List PIV keys across matching readers using ephemeral PC/SC transactions.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if listing PC/SC readers fails.
+    pub fn list_keys_ephemeral(
         filter: &CardFilter,
         slots: Option<&[Slot]>,
     ) -> Result<Vec<PivKeyInfo>, crate::Error> {
@@ -280,7 +286,12 @@ impl PivCard {
         Ok(all_keys)
     }
 
-    pub(crate) fn probe_card_matching(filter: &CardFilter) -> Result<bool, crate::Error> {
+    /// Check whether any PIV applet matching `filter` is present.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if listing PC/SC readers fails.
+    pub fn probe_card_matching(filter: &CardFilter) -> Result<bool, crate::Error> {
         let readers = SystemReaderDiscovery.matching_readers(filter.reader_filter.as_deref())?;
         for reader in readers {
             let otp_serial = probe_yubikey_otp_serial(&reader);
@@ -303,11 +314,21 @@ impl PivCard {
         Ok(false)
     }
 
-    pub(crate) async fn list_keys(&self) -> Result<Vec<PivKeyInfo>, crate::Error> {
+    /// List PIV keys across matching readers.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if communicating with PC/SC fails.
+    pub async fn list_keys(&self) -> Result<Vec<PivKeyInfo>, crate::Error> {
         self.list_keys_with_refresh(false).await
     }
 
-    pub(crate) async fn refresh_and_list_keys(&self) -> Result<Vec<PivKeyInfo>, crate::Error> {
+    /// Refresh card state and list PIV keys across matching readers.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if communicating with PC/SC fails.
+    pub async fn refresh_and_list_keys(&self) -> Result<Vec<PivKeyInfo>, crate::Error> {
         self.list_keys_with_refresh(true).await
     }
 
@@ -322,7 +343,12 @@ impl PivCard {
             .await
     }
 
-    pub(crate) async fn sign_raw(
+    /// Sign `prepared` input using the PIV key in `slot` on card `expected_serial`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if communicating with PC/SC or verifying the PIN fails.
+    pub async fn sign_raw(
         &self,
         slot: Slot,
         key_alg: KeyAlg,

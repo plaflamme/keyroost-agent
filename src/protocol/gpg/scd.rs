@@ -7,18 +7,19 @@ use keyroost_openpgp::{
 use tokio::io::AsyncWrite;
 use tracing::{trace, warn};
 
-use crate::{
+use smith_core::{
     assuan::{GPG_ERR_INV_DATA, GPG_ERR_NO_DATA, GPG_ERR_NOT_IMPLEMENTED, GPG_ERR_UNKNOWN_COMMAND},
     card::{OpenPgpCardStatus, OpenPgpKeyInfo},
-    protocol::gpg::{
-        GpgCardBackend,
-        keygrip::compute_keygrip,
-        server::{
-            GPG_OPENPGP_SLOTS, ServerContext, map_card_error, send_data_bytes, send_err,
-            split_command, write_line,
-        },
-        sexp::{encode_ecc_public_key, encode_rsa_public_key},
+};
+
+use crate::protocol::gpg::{
+    GpgCardBackend,
+    keygrip::compute_keygrip,
+    server::{
+        GPG_OPENPGP_SLOTS, ServerContext, map_card_error, send_data_bytes, send_err, split_command,
+        write_line,
     },
+    sexp::{encode_ecc_public_key, encode_rsa_public_key},
 };
 
 /// Conservative read-only `EXTCAP` capabilities line for `OpenPGP` card emulation.
@@ -613,7 +614,7 @@ mod tests {
     };
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-    use crate::{
+    use smith_core::{
         assuan::{
             GPG_ERR_INV_DATA, GPG_ERR_NO_DATA, GPG_ERR_NOT_IMPLEMENTED, GPG_ERR_SOURCE_GPGAGENT,
             GPG_ERR_UNKNOWN_COMMAND, gpg_err_make, percent_decode,
@@ -621,13 +622,14 @@ mod tests {
         card::{OpenPgpCardStatus, OpenPgpKeyInfo, Serial},
         idle::IdleTracker,
         pinentry::{DirectPinProvider, SystemPinentry},
-        protocol::gpg::{
-            GpgKeyCache,
-            keygrip::{Keygrip, compute_keygrip},
-            server::{DEFAULT_AGENT_VERSION, serve_connection},
-            sexp::Sexp,
-            test_support::MockCard,
-        },
+    };
+
+    use crate::protocol::gpg::{
+        GpgKeyCache,
+        keygrip::{Keygrip, compute_keygrip},
+        server::{DEFAULT_AGENT_VERSION, serve_connection},
+        sexp::Sexp,
+        test_support::MockCard,
     };
 
     /// Full 16-byte `OpenPGP` v3.4 AID with Yubico manufacturer ID (`0006`) and serial `0x12345678`.
