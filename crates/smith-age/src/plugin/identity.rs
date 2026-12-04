@@ -15,14 +15,12 @@ use age_plugin::{
 };
 use smith_core::card::{CardOperationOutcome, Serial};
 use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
 
 use crate::{
     backend::{AgePivBackend, parse_piv_p256_certificate, retired_slot_to_byte},
     error::AgeError,
-    p256tag::{
-        ParsedP256TagStanza, Recipient, STANZA_TAG, compute_p256tagv2_tag, tag_matches,
-        unwrap_p256tagv2_stanza,
-    },
+    p256tag::{Recipient, RecipientLine, STANZA_TAG},
     stub::{PLUGIN_NAME, Stub, StubBinding},
 };
 
@@ -85,6 +83,24 @@ impl AgeIdentityPlugin {
         cache.insert(key, result.clone());
         result
     }
+
+    fn ecdh_p256(
+        &self,
+        stub: &Stub,
+        peer_public_key: &[u8],
+    ) -> Result<Zeroizing<[u8; 32]>, AgeError> {
+        match self.rt.block_on(self.backend.key_agree(
+            stub.serial,
+            stub.slot,
+            peer_public_key,
+            None,
+            None,
+        ))? {
+            CardOperationOutcome::Completed(dh) => Ok(dh),
+            CardOperationOutcome::UserCancelled => Err(AgeError::UserCancelled),
+            CardOperationOutcome::NotFound => Err(AgeError::NotFound),
+        }
+    }
 }
 
 impl IdentityPluginV1 for AgeIdentityPlugin {
@@ -127,8 +143,8 @@ impl IdentityPluginV1 for AgeIdentityPlugin {
                     continue;
                 }
 
-                let parsed = match ParsedP256TagStanza::parse(stanza) {
-                    Ok(parsed) => parsed,
+                let line = match RecipientLine::from_stanza(stanza) {
+                    Ok(line) => line,
                     Err(err) => {
                         file_errors.push(identity::Error::Stanza {
                             file_index,
@@ -145,8 +161,7 @@ impl IdentityPluginV1 for AgeIdentityPlugin {
                     .iter()
                     .filter(|(_, stub)| {
                         let StubBinding::Tag(stub_tag) = stub.binding;
-                        let expected_tag = compute_p256tagv2_tag(&stub_tag, &parsed.enc);
-                        tag_matches(&expected_tag, &parsed.tag)
+                        line.matches_pk_sha256(&stub_tag)
                     })
                     .copied()
                     .collect();
@@ -163,15 +178,9 @@ impl IdentityPluginV1 for AgeIdentityPlugin {
                         }
                     };
 
-                    match self.rt.block_on(unwrap_p256tagv2_stanza(
-                        &*self.backend,
-                        stub.serial,
-                        stub.slot,
-                        &recipient,
-                        stanza,
-                        None,
-                        None,
-                    )) {
+                    match line.unwrap_file_key(&recipient, |peer_public_key| {
+                        self.ecdh_p256(&stub, peer_public_key)
+                    }) {
                         Ok(file_key) => {
                             unwrapped = Some(file_key);
                             break;

@@ -147,27 +147,17 @@ impl RecipientPluginV1 for AgeRecipientPlugin {
         _callbacks: impl Callbacks<recipient::Error>,
     ) -> io::Result<Result<Vec<Vec<Stanza>>, Vec<recipient::Error>>> {
         let mut rng = rand::rng();
-        let mut wrapped_files = Vec::with_capacity(file_keys.len());
-        let mut errors = Vec::new();
+        let wrapped_files = file_keys
+            .iter()
+            .map(|file_key| {
+                self.recipients
+                    .iter()
+                    .map(|recipient| recipient.wrap_file_key(file_key, &mut rng).into())
+                    .collect()
+            })
+            .collect();
 
-        for file_key in &file_keys {
-            let mut stanzas = Vec::with_capacity(self.recipients.len());
-            for recipient in &self.recipients {
-                match recipient.wrap_file_key(file_key, &mut rng) {
-                    Ok(stanza) => stanzas.push(stanza),
-                    Err(err) => errors.push(recipient::Error::Internal {
-                        message: err.to_string(),
-                    }),
-                }
-            }
-            wrapped_files.push(stanzas);
-        }
-
-        if errors.is_empty() {
-            Ok(Ok(wrapped_files))
-        } else {
-            Ok(Err(errors))
-        }
+        Ok(Ok(wrapped_files))
     }
 }
 

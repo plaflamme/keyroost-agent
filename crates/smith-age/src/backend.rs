@@ -85,7 +85,7 @@ pub trait AgePivBackend: Send + Sync {
         peer_public_key: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
-    ) -> BoxFuture<'_, Result<CardOperationOutcome<Zeroizing<Vec<u8>>>, smith_core::Error>>;
+    ) -> BoxFuture<'_, Result<CardOperationOutcome<Zeroizing<[u8; 32]>>, smith_core::Error>>;
 
     /// Tear down any cached card sessions when idle.
     fn disconnect(&self) -> BoxFuture<'_, ()> {
@@ -115,20 +115,39 @@ impl AgePivBackend for PivCard {
         peer_public_key: &[u8],
         prompt_desc: Option<&str>,
         prompt_env: Option<&PinentryEnv>,
-    ) -> BoxFuture<'_, Result<CardOperationOutcome<Zeroizing<Vec<u8>>>, smith_core::Error>> {
+    ) -> BoxFuture<'_, Result<CardOperationOutcome<Zeroizing<[u8; 32]>>, smith_core::Error>> {
         let peer_public_key = peer_public_key.to_vec();
         let prompt_desc = prompt_desc.map(ToOwned::to_owned);
         let prompt_env = prompt_env.cloned();
         Box::pin(async move {
-            self.key_agree(
-                slot,
-                KeyAlg::EccP256,
-                serial,
-                &peer_public_key,
-                prompt_desc.as_deref(),
-                prompt_env.as_ref(),
-            )
-            .await
+            match self
+                .key_agree(
+                    slot,
+                    KeyAlg::EccP256,
+                    serial,
+                    &peer_public_key,
+                    prompt_desc.as_deref(),
+                    prompt_env.as_ref(),
+                )
+                .await?
+            {
+                CardOperationOutcome::Completed(dh) => {
+                    if dh.len() != 32 {
+                        return Err(smith_core::Error::Io(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            format!(
+                                "unexpected P-256 ECDH shared secret length: {} bytes",
+                                dh.len()
+                            ),
+                        )));
+                    }
+                    let mut out = Zeroizing::new([0u8; 32]);
+                    out.copy_from_slice(&dh);
+                    Ok(CardOperationOutcome::Completed(out))
+                }
+                CardOperationOutcome::UserCancelled => Ok(CardOperationOutcome::UserCancelled),
+                CardOperationOutcome::NotFound => Ok(CardOperationOutcome::NotFound),
+            }
         })
     }
 

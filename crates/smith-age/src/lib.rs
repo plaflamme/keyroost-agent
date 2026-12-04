@@ -213,7 +213,7 @@ mod tests {
     };
     use zeroize::Zeroizing;
 
-    use crate::p256tag::{ParsedP256TagStanza, Recipient};
+    use crate::p256tag::{Recipient, RecipientLine};
     use crate::stub::{Stub, StubBinding};
 
     use super::*;
@@ -351,7 +351,7 @@ mod tests {
             peer_public_key: &[u8],
             _prompt_desc: Option<&str>,
             _prompt_env: Option<&PinentryEnv>,
-        ) -> BoxFuture<'_, Result<CardOperationOutcome<Zeroizing<Vec<u8>>>, smith_core::Error>>
+        ) -> BoxFuture<'_, Result<CardOperationOutcome<Zeroizing<[u8; 32]>>, smith_core::Error>>
         {
             self.key_agree_calls.fetch_add(1, Ordering::SeqCst);
             let peer_bytes = peer_public_key.to_vec();
@@ -367,7 +367,7 @@ mod tests {
                 let peer_pk = p256::PublicKey::from_sec1_bytes(&peer_bytes).unwrap();
                 let shared = diffie_hellman(secret.to_nonzero_scalar(), peer_pk.as_affine());
                 Ok(CardOperationOutcome::Completed(Zeroizing::new(
-                    shared.raw_secret_bytes().to_vec(),
+                    (*shared.raw_secret_bytes()).into(),
                 )))
             })
         }
@@ -510,7 +510,7 @@ mod tests {
                 args: cmd.args[2..].to_vec(),
                 body: cmd.body,
             };
-            assert!(ParsedP256TagStanza::parse(&inner).is_ok());
+            assert!(RecipientLine::from_stanza(&inner).is_ok());
             wrapped_stanzas.push(inner);
             write_plugin_stanza(&mut tx, "ok", &[], &[]).await;
         }
@@ -568,7 +568,7 @@ mod tests {
         let (_dir, sock_path, _tracker) = spawn_test_agent(Arc::clone(&backend));
 
         let fk = FileKey::init_with_mut(|b| b.copy_from_slice(&[0x77; FILE_KEY_BYTES]));
-        let non_matching_stanza = recip_other.wrap_file_key(&fk, &mut rand::rng()).unwrap();
+        let non_matching_stanza: Stanza = recip_other.wrap_file_key(&fk, &mut rand::rng()).into();
         assert_ne!(fk.expose_secret(), &[0u8; FILE_KEY_BYTES]);
 
         let stream = UnixStream::connect(&sock_path).await.unwrap();
