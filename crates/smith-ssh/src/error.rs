@@ -6,8 +6,10 @@ use ssh_agent_lib::{proto::Error as ProtoError, ssh_key};
 #[derive(Debug)]
 pub enum SshError {
     Core(smith_core::Error),
+    Io(std::io::Error),
     SshKey(ssh_key::Error),
     Signature(signature::Error),
+    Other(Box<dyn std::error::Error + Send + Sync + 'static>),
 }
 
 impl SshError {
@@ -18,7 +20,7 @@ impl SshError {
     pub(crate) fn other(
         err: impl Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
     ) -> Self {
-        Self::Core(smith_core::Error::Other(err.into()))
+        Self::Other(err.into())
     }
 }
 
@@ -26,8 +28,10 @@ impl Display for SshError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Core(error) => write!(f, "{error}"),
+            Self::Io(error) => write!(f, "{error}"),
             Self::SshKey(error) => write!(f, "{error}"),
             Self::Signature(error) => write!(f, "{error}"),
+            Self::Other(error) => write!(f, "{error}"),
         }
     }
 }
@@ -42,7 +46,7 @@ impl From<smith_core::Error> for SshError {
 
 impl From<std::io::Error> for SshError {
     fn from(value: std::io::Error) -> Self {
-        Self::Core(smith_core::Error::from(value))
+        Self::Io(value)
     }
 }
 
@@ -67,17 +71,9 @@ impl From<signature::Error> for SshError {
 impl From<SshError> for ssh_agent_lib::error::AgentError {
     fn from(value: SshError) -> Self {
         match value {
-            SshError::Core(smith_core::Error::Io(error)) => {
-                ssh_agent_lib::error::AgentError::IO(error)
-            }
-            SshError::Core(smith_core::Error::Other(error)) => {
-                ssh_agent_lib::error::AgentError::Other(error)
-            }
-            #[cfg(test)]
-            SshError::Core(smith_core::Error::MockTransport) => {
-                ssh_agent_lib::error::AgentError::Other("mock transport error".into())
-            }
+            SshError::Io(error) => ssh_agent_lib::error::AgentError::IO(error),
             SshError::Core(other) => ssh_agent_lib::error::AgentError::Other(Box::new(other)),
+            SshError::Other(error) => ssh_agent_lib::error::AgentError::Other(error),
             SshError::SshKey(error) => {
                 ssh_agent_lib::error::AgentError::Proto(ProtoError::SshKey(error))
             }

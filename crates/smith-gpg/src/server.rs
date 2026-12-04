@@ -1500,21 +1500,19 @@ pub(super) async fn send_data_bytes<W: AsyncWrite + Unpin>(
 }
 
 pub(super) fn map_card_error(err: &Error) -> (u32, String) {
-    if let Error::Other(inner) = err
-        && let Some(transport_err) = inner.downcast_ref::<TransportError>()
+    if let Error::Transport(
+        TransportError::OpenPgpPinRejected { .. }
+        | TransportError::PivPinRejected { .. }
+        | TransportError::PivBadPinLength
+        | TransportError::PivSecurityNotSatisfied
+        | TransportError::Apdu {
+            sw1: 0x69,
+            sw2: 0x82 | 0x83,
+            ..
+        },
+    ) = err
     {
-        match transport_err {
-            TransportError::OpenPgpPinRejected { .. }
-            | TransportError::PivPinRejected { .. }
-            | TransportError::PivBadPinLength
-            | TransportError::PivSecurityNotSatisfied
-            | TransportError::Apdu {
-                sw1: 0x69,
-                sw2: 0x82 | 0x83,
-                ..
-            } => return (GPG_ERR_BAD_PIN, err.to_string()),
-            _ => {}
-        }
+        return (GPG_ERR_BAD_PIN, err.to_string());
     }
     (GPG_ERR_INV_DATA, err.to_string())
 }

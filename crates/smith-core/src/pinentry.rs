@@ -246,21 +246,25 @@ impl Pinentry for SystemPinentry {
         {
             Ok(child) => child,
             Err(err) if err.kind() == ErrorKind::NotFound => {
-                return Err(crate::Error::Other(
-                    format!("pinentry binary '{binary}' not found").into(),
-                ));
+                return Err(crate::Error::Pinentry(format!(
+                    "pinentry binary '{binary}' not found"
+                )));
             }
-            Err(err) => return Err(crate::Error::Io(err)),
+            Err(err) => {
+                return Err(crate::Error::Pinentry(format!(
+                    "failed to spawn pinentry binary '{binary}': {err}"
+                )));
+            }
         };
 
         let Some(mut stdin) = child.stdin.take() else {
             let _ = child.wait();
-            return Err(crate::Error::Other("pinentry stdin unavailable".into()));
+            return Err(crate::Error::Pinentry("pinentry stdin unavailable".into()));
         };
         let Some(stdout) = child.stdout.take() else {
             drop(stdin);
             let _ = child.wait();
-            return Err(crate::Error::Other("pinentry stdout unavailable".into()));
+            return Err(crate::Error::Pinentry("pinentry stdout unavailable".into()));
         };
 
         let mut reader = BufReader::new(stdout);
@@ -924,7 +928,7 @@ mod tests {
                     env: None,
                 },
                 &mut |_| {
-                    Ok(PinVerifyResult::Rejected(crate::Error::Other(
+                    Ok(PinVerifyResult::Rejected(crate::Error::Card(
                         "bad pin".into(),
                     )))
                 },
@@ -976,7 +980,7 @@ mod tests {
                     if pin == b"123456" {
                         Ok(PinVerifyResult::Accepted)
                     } else {
-                        Ok(PinVerifyResult::Rejected(crate::Error::Other(
+                        Ok(PinVerifyResult::Rejected(crate::Error::Card(
                             "wrong".into(),
                         )))
                     }
@@ -1025,7 +1029,7 @@ mod tests {
                     env: None,
                 },
                 &mut |_| {
-                    Ok(PinVerifyResult::Rejected(crate::Error::Other(
+                    Ok(PinVerifyResult::Rejected(crate::Error::Card(
                         "wrong".into(),
                     )))
                 },
@@ -1046,7 +1050,7 @@ mod tests {
                     description: None,
                     env: None,
                 },
-                &mut |_| Err(crate::Error::Other("blocked".into())),
+                &mut |_| Err(crate::Error::Card("blocked".into())),
             )
             .unwrap_err();
         assert!(err.to_string().contains("blocked"));
@@ -1065,7 +1069,7 @@ mod tests {
                     env: None,
                 },
                 &mut |_| {
-                    Ok(PinVerifyResult::Rejected(crate::Error::Other(
+                    Ok(PinVerifyResult::Rejected(crate::Error::Card(
                         "wrong".into(),
                     )))
                 },

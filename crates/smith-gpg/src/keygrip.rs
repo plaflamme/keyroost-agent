@@ -32,13 +32,10 @@ impl FromStr for Keygrip {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let bytes = s.as_bytes();
         if bytes.len() != 40 {
-            return Err(Error::Other(
-                format!(
-                    "invalid keygrip length: expected 40 hex chars, got {}",
-                    s.len()
-                )
-                .into(),
-            ));
+            return Err(Error::Card(format!(
+                "invalid keygrip length: expected 40 hex chars, got {}",
+                s.len()
+            )));
         }
 
         let mut out = [0u8; 20];
@@ -57,9 +54,9 @@ fn decode_hex_nibble(b: u8) -> Result<u8, Error> {
         b'0'..=b'9' => Ok(b - b'0'),
         b'a'..=b'f' => Ok(b - b'a' + 10),
         b'A'..=b'F' => Ok(b - b'A' + 10),
-        _ => Err(Error::Other(
-            format!("invalid hex character in keygrip: 0x{b:02x}").into(),
-        )),
+        _ => Err(Error::Card(format!(
+            "invalid hex character in keygrip: 0x{b:02x}"
+        ))),
     }
 }
 
@@ -84,10 +81,10 @@ pub(crate) fn compute_keygrip(
         (AlgorithmAttributes::Ecc { curve, .. }, PublicKey::Ecc { point }) => {
             ecc_keygrip(curve, point)
         }
-        (AlgorithmAttributes::Rsa(_), PublicKey::Ecc { .. }) => Err(Error::Other(
+        (AlgorithmAttributes::Rsa(_), PublicKey::Ecc { .. }) => Err(Error::Card(
             "algorithm attributes specify RSA but public key is ECC".into(),
         )),
-        (AlgorithmAttributes::Ecc { .. }, PublicKey::Rsa { .. }) => Err(Error::Other(
+        (AlgorithmAttributes::Ecc { .. }, PublicKey::Rsa { .. }) => Err(Error::Card(
             "algorithm attributes specify ECC but public key is RSA".into(),
         )),
     }
@@ -96,7 +93,7 @@ pub(crate) fn compute_keygrip(
 fn rsa_keygrip(modulus: &[u8]) -> Result<Keygrip, Error> {
     let stripped = strip_leading_zeros(modulus);
     if stripped.is_empty() {
-        return Err(Error::Other(
+        return Err(Error::Card(
             "RSA public key modulus is empty or zero".into(),
         ));
     }
@@ -131,27 +128,21 @@ fn normalize_ecc_point(curve: Curve, point: &[u8]) -> Result<&[u8], Error> {
         return match point {
             [0x40, rest @ ..] if rest.len() == 32 => Ok(rest),
             _ if point.len() == 32 => Ok(point),
-            _ => Err(Error::Other(
-                format!(
-                    "invalid {} public point length: expected 32 bytes (or 33 with 0x40 prefix), got {}",
-                    curve.label(),
-                    point.len()
-                )
-                .into(),
-            )),
+            _ => Err(Error::Card(format!(
+                "invalid {} public point length: expected 32 bytes (or 33 with 0x40 prefix), got {}",
+                curve.label(),
+                point.len()
+            ))),
         };
     }
 
     let expected_len = 1 + 2 * curve.field_len();
     if point.len() != expected_len || point.first() != Some(&0x04) {
-        return Err(Error::Other(
-            format!(
-                "invalid {} public point: expected {expected_len}-byte uncompressed point (0x04 prefix), got {} bytes",
-                curve.label(),
-                point.len()
-            )
-            .into(),
-        ));
+        return Err(Error::Card(format!(
+            "invalid {} public point: expected {expected_len}-byte uncompressed point (0x04 prefix), got {} bytes",
+            curve.label(),
+            point.len()
+        )));
     }
     Ok(point)
 }

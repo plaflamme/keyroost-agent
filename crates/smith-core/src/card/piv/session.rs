@@ -57,7 +57,7 @@ pub(super) fn resolve_piv_serial(
         return Ok(serial);
     }
 
-    Err(crate::Error::Other(
+    Err(crate::Error::Card(
         "PIV card did not report a serial number".into(),
     ))
 }

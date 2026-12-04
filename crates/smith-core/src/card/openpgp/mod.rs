@@ -209,16 +209,11 @@ fn execute_openpgp_request(
 }
 
 fn is_openpgp_skippable_error(err: &crate::Error) -> bool {
-    if err.is_transport_error() {
-        return true;
-    }
-    let crate::Error::Other(inner) = err else {
-        return false;
-    };
-    matches!(
-        inner.downcast_ref::<TransportError>(),
-        Some(TransportError::NoOpenPgpApplet)
-    )
+    err.is_transport_error()
+        || matches!(
+            err,
+            crate::Error::Transport(TransportError::NoOpenPgpApplet)
+        )
 }
 
 struct OpenPgpDriver {
@@ -749,7 +744,9 @@ mod tests {
                     .map(|(_, entry)| entry.clone())
             };
             let Some(entry) = entry else {
-                return Err(crate::Error::MockTransport);
+                return Err(crate::Error::Transport(TransportError::Pcsc(
+                    pcsc::Error::RemovedCard,
+                )));
             };
             if entry.no_openpgp_applet {
                 return Err(TransportError::NoOpenPgpApplet.into());

@@ -794,7 +794,7 @@ mod tests {
                     if pin == b"654321" {
                         Ok(PinVerifyResult::Accepted)
                     } else {
-                        Ok(PinVerifyResult::Rejected(crate::Error::Other(
+                        Ok(PinVerifyResult::Rejected(crate::Error::Card(
                             "stale".into(),
                         )))
                     }
@@ -866,7 +866,7 @@ mod tests {
                     description: None,
                     env: None,
                 },
-                &mut |_| Err(crate::Error::Other("blocked".into())),
+                &mut |_| Err(crate::Error::Card("blocked".into())),
             )
             .unwrap_err();
         assert!(err.to_string().contains("blocked"));

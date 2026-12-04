@@ -133,12 +133,9 @@ impl AgePivBackend for PivCard {
             {
                 CardOperationOutcome::Completed(dh) => {
                     if dh.len() != 32 {
-                        return Err(smith_core::Error::Io(std::io::Error::new(
-                            std::io::ErrorKind::InvalidData,
-                            format!(
-                                "unexpected P-256 ECDH shared secret length: {} bytes",
-                                dh.len()
-                            ),
+                        return Err(smith_core::Error::Card(format!(
+                            "unexpected P-256 ECDH shared secret length: {} bytes",
+                            dh.len()
                         )));
                     }
                     let mut out = Zeroizing::new([0u8; 32]);

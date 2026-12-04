@@ -50,12 +50,9 @@ impl OpenPgpSlotSession for OpenPgpSession {
 }
 
 fn is_openpgp_stale_apdu_error(err: &crate::Error) -> bool {
-    let crate::Error::Other(inner) = err else {
-        return false;
-    };
     matches!(
-        inner.downcast_ref::<TransportError>(),
-        Some(TransportError::Apdu {
+        err,
+        crate::Error::Transport(TransportError::Apdu {
             sw1: 0x6A,
             sw2: 0x88,
             ..
@@ -100,7 +97,7 @@ fn read_slot_key(
     let attrs = match pgp::parse_algorithm_attributes(raw_attrs) {
         Ok(attrs) => attrs,
         Err(pgp::ParseError::UnsupportedAlgorithm) => return Ok(None),
-        Err(err) => return Err(crate::Error::Other(Box::new(err))),
+        Err(err) => return Err(crate::Error::Card(err.to_string())),
     };
 
     let public_key = match session.read_public_key(slot) {
@@ -238,7 +235,7 @@ pub(super) fn sign_raw_in_session(
         KeyCrt::Sign => PW1_SIGN,
         KeyCrt::Auth => PW1_OTHER,
         KeyCrt::Decrypt => {
-            return Err(crate::Error::Other(
+            return Err(crate::Error::Card(
                 "OpenPGP decrypt slot cannot be used for signing".into(),
             ));
         }
@@ -450,7 +447,7 @@ mod tests {
             KeyCrt::Sign => PW1_SIGN,
             KeyCrt::Auth => PW1_OTHER,
             KeyCrt::Decrypt => {
-                return Err(crate::Error::Other(
+                return Err(crate::Error::Card(
                     "OpenPGP decrypt slot cannot be used for signing".into(),
                 ));
             }
@@ -586,7 +583,7 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(matches!(err, crate::Error::Other(_)));
+        assert!(matches!(err, crate::Error::Transport(_)));
         assert_eq!(provider.pinentry().prompts(), 0);
         assert_eq!(signer.verified_refs, [] as [u8; 0]);
         assert_eq!(signer.signs, 0);

@@ -127,12 +127,9 @@ fn read_slot_key(
 }
 
 fn is_piv_stale_apdu_error(err: &crate::Error) -> bool {
-    let crate::Error::Other(inner) = err else {
-        return false;
-    };
     matches!(
-        inner.downcast_ref::<TransportError>(),
-        Some(
+        err,
+        crate::Error::Transport(
             TransportError::Apdu {
                 sw1: 0x6A,
                 sw2: 0x80 | 0x88,
@@ -505,7 +502,7 @@ mod tests {
             None,
         )
         .unwrap_err();
-        assert!(matches!(res, crate::Error::Other(_)));
+        assert!(matches!(res, crate::Error::Transport(_)));
         assert_eq!(provider.pinentry().prompts(), 0);
         assert_eq!(signer.verifies, 0);
         assert_eq!(signer.signs, 1);
@@ -735,7 +732,7 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(matches!(err, crate::Error::Other(_)));
+        assert!(matches!(err, crate::Error::Transport(_)));
         assert_eq!(provider.pinentry().prompts(), 0);
         assert_eq!(signer.verifies, 0);
     }
@@ -1133,7 +1130,7 @@ mod tests {
             None,
         )
         .unwrap_err();
-        assert!(matches!(wrong_err, crate::Error::Other(_)));
+        assert!(matches!(wrong_err, crate::Error::Transport(_)));
 
         // User cancellation.
         let mut cancel_session = MockSlotSession::new(false, vec![]);
