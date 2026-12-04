@@ -60,20 +60,20 @@ in
     assert "${decryptKeygrip}" in keyinfo_out, f"Missing Decrypt keygrip in KEYINFO:\n{keyinfo_out}"
 
     # Encrypt plaintext to the imported public key
-    run_user("printf 'hello gpg decryption\n' > /tmp/payload")
+    run_user(f"printf 'hello gpg decryption\n' > {tmp_dir}/payload")
     run_user(
-        "gpg --batch --no-autostart --encrypt --trust-model always "
-        "-r test@example.com -o /tmp/payload.gpg /tmp/payload"
+        f"gpg --batch --no-autostart --encrypt --trust-model always "
+        f"-r test@example.com -o {tmp_dir}/payload.gpg {tmp_dir}/payload"
     )
 
     # Cancelled pinentry must fail decryption
     pinentry.cancel()
-    run_user_fail("gpg --batch --no-autostart --decrypt -o /tmp/decrypted /tmp/payload.gpg")
+    run_user_fail(f"gpg --batch --no-autostart --decrypt -o {tmp_dir}/decrypted {tmp_dir}/payload.gpg")
 
     # Valid PIN decrypts back to the exact original plaintext
     pinentry.set_responses("123456")
-    run_user("gpg --batch --no-autostart --decrypt -o /tmp/decrypted /tmp/payload.gpg")
-    run_user("cmp /tmp/payload /tmp/decrypted")
+    run_user(f"gpg --batch --no-autostart --decrypt -o {tmp_dir}/decrypted {tmp_dir}/payload.gpg")
+    run_user(f"cmp {tmp_dir}/payload {tmp_dir}/decrypted")
 
     # Verify mockPinentry was invoked with the GPG key description and GETPIN count
     pinentry_log = pinentry.read_log()

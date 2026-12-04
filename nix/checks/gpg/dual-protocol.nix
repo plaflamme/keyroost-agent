@@ -88,21 +88,21 @@ in
     assert agent_pid.isdigit() and int(agent_pid) > 0, f"Invalid MainPID: {agent_pid!r}"
 
     # 2. SSH: ssh-keygen -Y sign and verify (verifies PW1_OTHER on the persistent session)
-    run_user("printf 'hello dual protocol\n' > /tmp/payload")
+    run_user(f"printf 'hello dual protocol\n' > {tmp_dir}/payload")
     pinentry.set_responses("123456")
-    run_user("ssh-keygen -Y sign -f ${authPubFile} -n file /tmp/payload")
-    run_user("ssh-keygen -Y verify -f ${authAllowedSigners} -I auth@example -n file -s /tmp/payload.sig < /tmp/payload")
+    run_user(f"ssh-keygen -Y sign -f ${authPubFile} -n file {tmp_dir}/payload")
+    run_user(f"ssh-keygen -Y verify -f ${authAllowedSigners} -I auth@example -n file -s {tmp_dir}/payload.sig < {tmp_dir}/payload")
 
     # 3. GPG: detach-sign and verify (verifies PW1_SIGN)
     pinentry.set_responses("123456")
-    run_user("gpg --batch --no-autostart --detach-sign -u ${fingerprint} -o /tmp/payload.asc /tmp/payload")
-    run_user("gpg --batch --no-autostart --verify /tmp/payload.asc /tmp/payload")
+    run_user(f"gpg --batch --no-autostart --detach-sign -u ${fingerprint} -o {tmp_dir}/payload.asc {tmp_dir}/payload")
+    run_user(f"gpg --batch --no-autostart --verify {tmp_dir}/payload.asc {tmp_dir}/payload")
 
     # 4. GPG: encrypt and decrypt (reuses verified PW1_OTHER on the same persistent session)
-    run_user("gpg --batch --no-autostart --encrypt --trust-model always -r test@example.com -o /tmp/payload.gpg /tmp/payload")
+    run_user(f"gpg --batch --no-autostart --encrypt --trust-model always -r test@example.com -o {tmp_dir}/payload.gpg {tmp_dir}/payload")
     pinentry.clear_responses()
-    run_user("gpg --batch --no-autostart --decrypt -o /tmp/decrypted /tmp/payload.gpg")
-    run_user("cmp /tmp/payload /tmp/decrypted")
+    run_user(f"gpg --batch --no-autostart --decrypt -o {tmp_dir}/decrypted {tmp_dir}/payload.gpg")
+    run_user(f"cmp {tmp_dir}/payload {tmp_dir}/decrypted")
 
     # Confirm a single socket-activated smithd process handled all SSH + GPG operations
     final_pid = get_agent_pid()

@@ -8,24 +8,24 @@
         keyroostctl(
             f"piv cert generate --slot {slot} --subject CN=test-{slot} --pin env:PIN --mgmt-key env:MGMT --yes"
         )
-        cert_path = f"/tmp/cert-{slot}.pem"
-        pub_path = f"/tmp/pubkey-{slot}.pem"
+        cert_path = f"{tmp_dir}/cert-{slot}.pem"
+        pub_path = f"{tmp_dir}/pubkey-{slot}.pem"
         keyroostctl(f"piv cert export --slot {slot} --out {cert_path}")
         host.succeed(f"openssl x509 -in {cert_path} -pubkey -noout > {pub_path}")
         pubkeys[slot] = host.succeed(f"ssh-keygen -i -m PKCS8 -f {pub_path}").strip()
 
     def start_agent(socket, extra_args=""):
         host.succeed(
-            f"smithd --socket {socket} {extra_args} >/tmp/smithd.log 2>&1 & echo $! > /tmp/agent.pid"
+            f"smithd --socket {socket} {extra_args} >{tmp_dir}/smithd.log 2>&1 & echo $! > {tmp_dir}/agent.pid"
         )
         host.wait_for_file(socket)
 
     def stop_agent(socket):
-        host.succeed("kill $(cat /tmp/agent.pid) && wait $(cat /tmp/agent.pid) || true")
-        host.succeed(f"rm -f {socket} /tmp/agent.pid")
+        host.succeed(f"kill $(cat {tmp_dir}/agent.pid) && wait $(cat {tmp_dir}/agent.pid) || true")
+        host.succeed(f"rm -f {socket} {tmp_dir}/agent.pid")
 
     # 1. Default slot set exposes 9A, 9C, and 82, but NOT 9D.
-    default_sock = "/tmp/agent-default.sock"
+    default_sock = f"{tmp_dir}/agent-default.sock"
     start_agent(default_sock)
     default_lines = host.succeed(f"SSH_AUTH_SOCK={default_sock} ssh-add -L").strip().splitlines()
     expected_default = [
@@ -41,7 +41,7 @@
     # 2. Explicit selection via comma-separated and repeated --piv-slot flags:
     #    - 9D is selectable when explicitly requested
     #    - Duplicate 9C is deduplicated preserving order
-    explicit_sock = "/tmp/agent-explicit.sock"
+    explicit_sock = f"{tmp_dir}/agent-explicit.sock"
     start_agent(explicit_sock, "--piv-slot 9c,9d --piv-slot 9c")
     explicit_lines = host.succeed(f"SSH_AUTH_SOCK={explicit_sock} ssh-add -L").strip().splitlines()
     expected_explicit = [
@@ -53,20 +53,20 @@
     )
 
     # Verify signing with explicitly selected slot 9D works end-to-end.
-    host.succeed(f"printf '%s\n' '{pubkeys['9d']}' > /tmp/slot-9d.pub")
-    host.succeed(f"printf 'test@example %s\n' '{pubkeys['9d']}' > /tmp/allowed_signers_9d")
-    host.succeed("printf 'hello 9d signing\n' > /tmp/payload-9d")
+    host.succeed(f"printf '%s\n' '{pubkeys['9d']}' > {tmp_dir}/slot-9d.pub")
+    host.succeed(f"printf 'test@example %s\n' '{pubkeys['9d']}' > {tmp_dir}/allowed_signers_9d")
+    host.succeed(f"printf 'hello 9d signing\n' > {tmp_dir}/payload-9d")
     pinentry.set_responses("123456")
     host.succeed(
-        f"SSH_AUTH_SOCK={explicit_sock} ssh-keygen -Y sign -f /tmp/slot-9d.pub -n file /tmp/payload-9d"
+        f"SSH_AUTH_SOCK={explicit_sock} ssh-keygen -Y sign -f {tmp_dir}/slot-9d.pub -n file {tmp_dir}/payload-9d"
     )
     host.succeed(
-        "ssh-keygen -Y verify -f /tmp/allowed_signers_9d -I test@example -n file -s /tmp/payload-9d.sig < /tmp/payload-9d"
+        f"ssh-keygen -Y verify -f {tmp_dir}/allowed_signers_9d -I test@example -n file -s {tmp_dir}/payload-9d.sig < {tmp_dir}/payload-9d"
     )
     stop_agent(explicit_sock)
 
     # 3. Named slot selection (auth and retired1).
-    named_sock = "/tmp/agent-named.sock"
+    named_sock = f"{tmp_dir}/agent-named.sock"
     start_agent(named_sock, "--piv-slot auth,retired1")
     named_lines = host.succeed(f"SSH_AUTH_SOCK={named_sock} ssh-add -L").strip().splitlines()
     expected_named = [
@@ -79,7 +79,7 @@
     stop_agent(named_sock)
 
     # 4. Invalid slot and --piv-slot combined with --applet=openpgp must fail.
-    host.fail("smithd --socket /tmp/bad.sock --piv-slot bogus")
-    host.fail("smithd --socket /tmp/bad.sock --applet=openpgp --piv-slot 9a")
+    host.fail(f"smithd --socket {tmp_dir}/bad.sock --piv-slot bogus")
+    host.fail(f"smithd --socket {tmp_dir}/bad.sock --applet=openpgp --piv-slot 9a")
   '';
 }

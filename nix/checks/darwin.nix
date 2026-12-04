@@ -9,12 +9,13 @@
 let
   lib = pkgs.lib;
   darwinModule = sftcrd.darwinModules.sftcrd;
-  mockPinentry = import ./mock-pinentry.nix { inherit pkgs; };
   tests = builtins.filter (lib.meta.availableOn pkgs.stdenv.hostPlatform) (import ./tests.nix lib);
 
   mkTestConfig =
     { name, path, ... }:
     let
+      tmpDir = "/tmp/${name}";
+      mockPinentry = import ./mock-pinentry.nix { inherit pkgs tmpDir; };
       rawDef = import path;
       testDef = if builtins.isFunction rawDef then rawDef { inherit pkgs; } else rawDef;
       hostCfg = testDef.nodes.host or { };
@@ -80,8 +81,8 @@ let
                     };
                   };
                 launchd.agents.smithd.config = {
-                  StandardOutPath = "/tmp/smithd.log";
-                  StandardErrorPath = "/tmp/smithd.log";
+                  StandardOutPath = "${tmpDir}/smithd.log";
+                  StandardErrorPath = "${tmpDir}/smithd.log";
                 };
               };
             }

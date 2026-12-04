@@ -57,29 +57,29 @@ in
 
     count = 5
     for i in range(count):
-        run_user(f"printf 'concurrent payload {i}\n' > /tmp/payload-{i}")
+        run_user(f"printf 'concurrent payload {i}\n' > {tmp_dir}/payload-{i}")
         run_user(
             f"gpg --batch --no-autostart --encrypt --trust-model always "
-            f"-r test@example.com -o /tmp/payload-{i}.gpg /tmp/payload-{i}"
+            f"-r test@example.com -o {tmp_dir}/payload-{i}.gpg {tmp_dir}/payload-{i}"
         )
 
     # Provide one PIN response per concurrent ephemeral decryption
     pinentry.set_responses(*(["123456"] * count))
 
     # Launch all decryptions in parallel against the socket-activated smithd
-    run_user("""
+    run_user(f"""
       set -e
       pids=()
       for i in 0 1 2 3 4; do
-        gpg --batch --no-autostart --decrypt -o "/tmp/decrypted-$i" "/tmp/payload-$i.gpg" &
+        gpg --batch --no-autostart --decrypt -o "{tmp_dir}/decrypted-$i" "{tmp_dir}/payload-$i.gpg" &
         pids+=($!)
       done
-      for pid in "''${pids[@]}"; do
+      for pid in "''${{pids[@]}}"; do
         wait "$pid"
       done
     """)
 
     for i in range(count):
-        run_user(f"cmp /tmp/payload-{i} /tmp/decrypted-{i}")
+        run_user(f"cmp {tmp_dir}/payload-{i} {tmp_dir}/decrypted-{i}")
   '';
 }

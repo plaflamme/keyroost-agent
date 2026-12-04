@@ -1,7 +1,10 @@
-{ pkgs }:
+{
+  pkgs,
+  tmpDir ? "/tmp",
+}:
 let
-  responsesPath = "/tmp/pinentry-responses";
-  logPath = "/tmp/pinentry-commands.log";
+  responsesPath = "${tmpDir}/pinentry-responses";
+  logPath = "${tmpDir}/pinentry-commands.log";
 
   pkg = pkgs.writeScriptBin "pinentry" ''
     #!${pkgs.python3}/bin/python3

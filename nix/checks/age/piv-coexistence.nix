@@ -25,13 +25,13 @@
     keyroostctl(
         "piv cert generate --slot 9a --subject CN=test-9a --pin env:PIN --mgmt-key env:MGMT --yes"
     )
-    keyroostctl("piv cert export --slot 9a --out /tmp/cert-9a.pem")
-    host.succeed("openssl x509 -in /tmp/cert-9a.pem -pubkey -noout > /tmp/pubkey-9a.pem")
-    ssh_pub_9a = host.succeed("ssh-keygen -i -m PKCS8 -f /tmp/pubkey-9a.pem").strip()
+    keyroostctl(f"piv cert export --slot 9a --out {tmp_dir}/cert-9a.pem")
+    host.succeed(f"openssl x509 -in {tmp_dir}/cert-9a.pem -pubkey -noout > {tmp_dir}/pubkey-9a.pem")
+    ssh_pub_9a = host.succeed(f"ssh-keygen -i -m PKCS8 -f {tmp_dir}/pubkey-9a.pem").strip()
 
     run_user('mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"')
     run_user(f'printf \'%s\\n\' \'{ssh_pub_9a}\' > "$HOME/.ssh/authorized_keys" && chmod 600 "$HOME/.ssh/authorized_keys"')
-    host.succeed(f"printf '%s\n' '{ssh_pub_9a}' > /tmp/piv-9a.pub && chmod 644 /tmp/piv-9a.pub")
+    host.succeed(f"printf '%s\n' '{ssh_pub_9a}' > {tmp_dir}/piv-9a.pub && chmod 644 {tmp_dir}/piv-9a.pub")
 
     keyroostctl("piv key generate --slot 82 --mgmt-key env:MGMT --yes")
     keyroostctl(
@@ -63,16 +63,16 @@
     assert identity_lines[0].startswith("AGE-PLUGIN-SMITH-AGENT-1"), (
         f"Expected AGE-PLUGIN-SMITH-AGENT-1... identity, got: {identity_lines[0]!r}"
     )
-    run_user("age-plugin-smith-agent --identity --slot 82 > /tmp/age-identity.txt")
+    run_user(f"age-plugin-smith-agent --identity --slot 82 > {tmp_dir}/age-identity.txt")
 
     # 3. Encrypt with age -e -i <identity> (nixpkgs's age 1.3.2 native -r age1tag1...
     #    emits the v1 `p256tag` stanza rather than `p256tagv2`) and decrypt with -d -i <identity>
     plaintext = "hello age piv coexistence"
-    run_user(f"printf '%s\n' '{plaintext}' > /tmp/plaintext.txt")
+    run_user(f"printf '%s\n' '{plaintext}' > {tmp_dir}/plaintext.txt")
 
-    run_user("age -e -i /tmp/age-identity.txt -o /tmp/cipher-identity.age /tmp/plaintext.txt")
+    run_user(f"age -e -i {tmp_dir}/age-identity.txt -o {tmp_dir}/cipher-identity.age {tmp_dir}/plaintext.txt")
     pinentry.set_responses("123456")
-    decrypted_id = run_user("age -d -i /tmp/age-identity.txt /tmp/cipher-identity.age").strip()
+    decrypted_id = run_user(f"age -d -i {tmp_dir}/age-identity.txt {tmp_dir}/cipher-identity.age").strip()
     assert decrypted_id == plaintext, f"Identity decrypt mismatch: {decrypted_id!r}"
 
     # 4. Interleave SSH operations and age decryption against the same virtual card
@@ -84,13 +84,13 @@
     )
 
     pinentry.set_responses("123456")
-    assert ssh_auth("/tmp/piv-9a.pub") == "ok"
+    assert ssh_auth(f"{tmp_dir}/piv-9a.pub") == "ok"
 
     pinentry.set_responses("123456")
-    assert run_user("age -d -i /tmp/age-identity.txt /tmp/cipher-identity.age").strip() == plaintext
+    assert run_user(f"age -d -i {tmp_dir}/age-identity.txt {tmp_dir}/cipher-identity.age").strip() == plaintext
 
     pinentry.set_responses("123456")
-    assert ssh_auth("/tmp/piv-9a.pub") == "ok"
+    assert ssh_auth(f"{tmp_dir}/piv-9a.pub") == "ok"
 
     ssh_identities_after = run_user("ssh-add -L").strip().splitlines()
     assert f"{ssh_pub_9a} 87654321:piv:9A" in ssh_identities_after, (
@@ -98,7 +98,7 @@
     )
 
     pinentry.set_responses("123456")
-    assert run_user("age -d -i /tmp/age-identity.txt /tmp/cipher-identity.age").strip() == plaintext
+    assert run_user(f"age -d -i {tmp_dir}/age-identity.txt {tmp_dir}/cipher-identity.age").strip() == plaintext
 
     assert get_agent_pid() == initial_pid, "smithd restarted unexpectedly during interleaved operations"
   '';

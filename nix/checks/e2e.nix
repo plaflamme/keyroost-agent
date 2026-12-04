@@ -11,13 +11,16 @@
 }:
 let
   nixosModule = sftcrd.nixosModules.sftcrd;
-  mockPinentry = import ./mock-pinentry.nix { inherit pkgs; };
   tests = builtins.filter (pkgs.lib.meta.availableOn pkgs.stdenv.hostPlatform) (
     import ./tests.nix pkgs.lib
   );
 
   mkCheck =
     { name, path, ... }:
+    let
+      tmpDir = "/tmp/${name}";
+      mockPinentry = import ./mock-pinentry.nix { inherit pkgs tmpDir; };
+    in
     {
       inherit name;
       value = pkgs.testers.runNixOSTest {
@@ -83,6 +86,8 @@ let
           import shlex
 
           start_all()
+          tmp_dir = "${tmpDir}"
+          host.succeed(f"mkdir -p {tmp_dir} && chmod 1777 {tmp_dir}")
           host.wait_for_unit("pcscd.socket")
           host.wait_for_unit("sftcrd.service")
 

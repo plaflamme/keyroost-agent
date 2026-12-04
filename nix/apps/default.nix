@@ -9,7 +9,6 @@
 }:
 let
   lib = pkgs.lib;
-  mockPinentry = import ../checks/mock-pinentry.nix { inherit pkgs; };
   tests = builtins.filter (lib.meta.availableOn pkgs.stdenv.hostPlatform) (
     import ../checks/tests.nix lib
   );
@@ -82,6 +81,8 @@ let
   mkTestApp =
     { name, path, ... }:
     let
+      tmpDir = "/tmp/${name}";
+      mockPinentry = import ../checks/mock-pinentry.nix { inherit pkgs tmpDir; };
       rawDef = import path;
       testDef = if builtins.isFunction rawDef then rawDef { inherit pkgs; } else rawDef;
       hostCfg = testDef.nodes.host or { };
@@ -156,6 +157,9 @@ let
 
         host = Host()
 
+        tmp_dir = "${tmpDir}"
+        os.makedirs(tmp_dir, exist_ok=True)
+
         ssh_socket = os.path.expanduser("~/smithd/ssh.socket")
         gpg_socket = os.path.expanduser("~/.gnupg/S.gpg-agent")
         age_socket = os.path.expanduser("~/smithd/age.socket")
@@ -226,7 +230,7 @@ let
         ${mockPinentry.pythonHelper}
 
         def _dump_diagnostics() -> None:
-            for p in (Path("/tmp/smithd.log"), Path("${mockPinentry.logPath}")):
+            for p in (Path(f"{tmp_dir}/smithd.log"), Path("${mockPinentry.logPath}")):
                 if p.exists():
                     print(f"--- {p} ---", file=sys.stderr, flush=True)
                     print(p.read_text(errors="replace"), file=sys.stderr, flush=True)
@@ -260,7 +264,9 @@ let
               mockPinentry
             ];
             text = ''
-              rm -f /tmp/agent.sock /tmp/smithd.log ${mockPinentry.responsesPath} ${mockPinentry.logPath}
+              rm -rf ${tmpDir}
+              mkdir -p ${tmpDir}
+              chmod 1777 ${tmpDir}
               ${lib.optionalString usesAgent ''
                 mkdir -p "$HOME/smithd" "$HOME/.gnupg"
                 chmod 700 "$HOME/.gnupg"

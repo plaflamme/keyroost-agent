@@ -31,8 +31,8 @@ in
 
   testScript = ''
     # Start smithd in background binding to a unix socket
-    socket = "/tmp/agent.sock"
-    host.succeed(f"smithd --socket {socket} >/tmp/smithd.log 2>&1 &")
+    socket = f"{tmp_dir}/agent.sock"
+    host.succeed(f"smithd --socket {socket} >{tmp_dir}/smithd.log 2>&1 &")
     host.wait_for_file(socket)
 
     # Verify ssh-add -L lists the pre-configured PIV identity
@@ -40,18 +40,18 @@ in
     expected_line = "${sshPubKey} 87654321:piv:9A"
     assert agent_output == expected_line, f"Expected:\n{expected_line!r}\nGot:\n{agent_output!r}"
 
-    host.succeed("printf 'hello piv signing\n' > /tmp/payload")
+    host.succeed(f"printf 'hello piv signing\n' > {tmp_dir}/payload")
 
     # First test cancelled pinentry: signing must fail without crashing the agent
     pinentry.cancel()
-    host.fail(f"SSH_AUTH_SOCK={socket} ssh-keygen -Y sign -f ${pubKeyFile} -n file /tmp/payload")
+    host.fail(f"SSH_AUTH_SOCK={socket} ssh-keygen -Y sign -f ${pubKeyFile} -n file {tmp_dir}/payload")
 
     # Now provide the valid PIV PIN via mockPinentry and sign
     pinentry.set_responses("123456")
-    host.succeed(f"SSH_AUTH_SOCK={socket} ssh-keygen -Y sign -f ${pubKeyFile} -n file /tmp/payload")
+    host.succeed(f"SSH_AUTH_SOCK={socket} ssh-keygen -Y sign -f ${pubKeyFile} -n file {tmp_dir}/payload")
 
     # Verify the signature against the static allowed_signers file
-    host.succeed("ssh-keygen -Y verify -f ${allowedSignersFile} -I test@example -n file -s /tmp/payload.sig < /tmp/payload")
+    host.succeed(f"ssh-keygen -Y verify -f ${allowedSignersFile} -I test@example -n file -s {tmp_dir}/payload.sig < {tmp_dir}/payload")
 
     # Verify mockPinentry was invoked with the expected card description and GETPIN
     pinentry_log = pinentry.read_log()
