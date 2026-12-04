@@ -34,7 +34,7 @@ const EXTENSION_LABELS: &str = "extension-labels";
 const LABELS: &str = "labels";
 
 /// `age-plugin` `recipient-v1` implementation backed by [`AgePivBackend`].
-pub struct AgeRecipientPlugin {
+pub(crate) struct AgeRecipientPlugin {
     backend: Arc<dyn AgePivBackend>,
     rt: tokio::runtime::Handle,
     recipients: Vec<Recipient>,
@@ -43,7 +43,7 @@ pub struct AgeRecipientPlugin {
 impl AgeRecipientPlugin {
     /// Construct a new recipient plugin handler using `backend` and `rt` for async PIV calls.
     #[must_use]
-    pub fn new(backend: Arc<dyn AgePivBackend>, rt: tokio::runtime::Handle) -> Self {
+    pub(crate) fn new(backend: Arc<dyn AgePivBackend>, rt: tokio::runtime::Handle) -> Self {
         Self {
             backend,
             rt,

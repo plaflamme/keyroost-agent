@@ -32,7 +32,7 @@ use super::{
 };
 
 /// `age-plugin` `identity-v1` implementation backed by [`AgePivBackend`].
-pub struct AgeIdentityPlugin {
+pub(crate) struct AgeIdentityPlugin {
     backend: Arc<dyn AgePivBackend>,
     rt: tokio::runtime::Handle,
     stubs: Vec<(usize, Stub)>,
@@ -41,7 +41,7 @@ pub struct AgeIdentityPlugin {
 impl AgeIdentityPlugin {
     /// Construct a new identity plugin handler using `backend` and `rt` for async PIV calls.
     #[must_use]
-    pub fn new(backend: Arc<dyn AgePivBackend>, rt: tokio::runtime::Handle) -> Self {
+    pub(crate) fn new(backend: Arc<dyn AgePivBackend>, rt: tokio::runtime::Handle) -> Self {
         Self {
             backend,
             rt,

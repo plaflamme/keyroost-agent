@@ -9,17 +9,17 @@ use age_core::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
 
-pub use identity::AgeIdentityPlugin;
+pub(crate) use identity::AgeIdentityPlugin;
 pub(crate) use identity::run_identity_v1;
-pub use recipient::AgeRecipientPlugin;
+pub(crate) use recipient::AgeRecipientPlugin;
 pub(crate) use recipient::run_recipient_v1;
 
-pub(super) const PLUGIN_IDENTITY_PREFIX: &str = "AGE-PLUGIN-";
+const PLUGIN_IDENTITY_PREFIX: &str = "AGE-PLUGIN-";
 
-pub(super) const ADD_IDENTITY: &str = "add-identity";
-pub(super) const RECIPIENT_STANZA: &str = "recipient-stanza";
+const ADD_IDENTITY: &str = "add-identity";
+const RECIPIENT_STANZA: &str = "recipient-stanza";
 
-pub(super) const COMMAND_DONE: &str = "done";
+const COMMAND_DONE: &str = "done";
 const RESPONSE_OK: &str = "ok";
 const RESPONSE_FAIL: &str = "fail";
 const RESPONSE_UNSUPPORTED: &str = "unsupported";
@@ -27,7 +27,7 @@ const RESPONSE_UNSUPPORTED: &str = "unsupported";
 const STANZA_BODY_BYTES_PER_LINE: usize = 48;
 const STANZA_BODY_COLUMNS_PER_LINE: usize = 64;
 
-pub(super) fn parse_identity_hrp(hrp: &str) -> Option<String> {
+fn parse_identity_hrp(hrp: &str) -> Option<String> {
     if hrp.len() > PLUGIN_IDENTITY_PREFIX.len()
         && hrp.starts_with(PLUGIN_IDENTITY_PREFIX)
         && hrp.ends_with('-')
@@ -43,7 +43,7 @@ pub(super) fn parse_identity_hrp(hrp: &str) -> Option<String> {
     }
 }
 
-pub(super) fn push_validated<T, E>(val: Result<T, E>, target: &mut Result<Vec<T>, Vec<E>>) {
+fn push_validated<T, E>(val: Result<T, E>, target: &mut Result<Vec<T>, Vec<E>>) {
     match val {
         Ok(item) => {
             if let Ok(items) = target {
@@ -57,13 +57,13 @@ pub(super) fn push_validated<T, E>(val: Result<T, E>, target: &mut Result<Vec<T>
     }
 }
 
-pub(super) struct IoConnection<R: Read, W: Write> {
+struct IoConnection<R: Read, W: Write> {
     input: BufReader<R>,
     output: W,
 }
 
 impl<R: Read, W: Write> IoConnection<R, W> {
-    pub(super) fn new(reader: R, writer: W) -> Self {
+    fn new(reader: R, writer: W) -> Self {
         Self {
             input: BufReader::new(reader),
             output: writer,
@@ -104,7 +104,7 @@ impl<R: Read, W: Write> IoConnection<R, W> {
         self.send(command, &full_meta, &stanza.body)
     }
 
-    pub(super) fn receive(&mut self) -> io::Result<Stanza> {
+    fn receive(&mut self) -> io::Result<Stanza> {
         let mut header = Zeroizing::new(String::new());
         if self.input.read_line(&mut header)? == 0 {
             return Err(io::Error::new(
@@ -175,7 +175,7 @@ impl<R: Read, W: Write> IoConnection<R, W> {
         Ok(Stanza { tag, args, body })
     }
 
-    pub(super) fn bidir_command(
+    fn bidir_command(
         &mut self,
         command: &str,
         metadata: &[&str],
@@ -185,7 +185,7 @@ impl<R: Read, W: Write> IoConnection<R, W> {
         self.receive_response()
     }
 
-    pub(super) fn bidir_stanza(
+    fn bidir_stanza(
         &mut self,
         command: &str,
         metadata: &[&str],
@@ -213,7 +213,7 @@ impl<R: Read, W: Write> IoConnection<R, W> {
     }
 }
 
-pub(super) fn send_confirm<R: Read, W: Write>(
+fn send_confirm<R: Read, W: Write>(
     conn: &mut IoConnection<R, W>,
     message: &str,
     yes_string: &str,
@@ -239,7 +239,7 @@ pub(super) fn send_confirm<R: Read, W: Write>(
         })
 }
 
-pub(super) fn send_request_public<R: Read, W: Write>(
+fn send_request_public<R: Read, W: Write>(
     conn: &mut IoConnection<R, W>,
     message: &str,
 ) -> age_core::plugin::Result<String> {
@@ -252,7 +252,7 @@ pub(super) fn send_request_public<R: Read, W: Write>(
         })
 }
 
-pub(super) fn send_request_secret<R: Read, W: Write>(
+fn send_request_secret<R: Read, W: Write>(
     conn: &mut IoConnection<R, W>,
     message: &str,
 ) -> age_core::plugin::Result<SecretString> {

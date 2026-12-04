@@ -20,19 +20,8 @@ use tokio::{
 };
 use tracing::{debug, warn};
 
-pub use backend::{
-    AGE_PIV_SLOTS, AgePivBackend, ParsedPivCertificate, parse_piv_p256_certificate,
-    retired_slot_from_byte, retired_slot_to_byte,
-};
-pub use error::AgeError;
-pub use p256tag::{
-    BODY_LEN, ENC_LEN, HPKE_INFO, ParsedP256TagStanza, RECIPIENT_HRP, Recipient, STANZA_TAG,
-    TAG_LEN, compute_p256tagv2_tag, tag_matches, unwrap_p256tagv2_stanza,
-};
-pub use plugin::{AgeIdentityPlugin, AgeRecipientPlugin};
-use plugin::{run_identity_v1, run_recipient_v1};
-pub use query::{export_identities, list_recipients, parse_identity_query};
-pub use stub::{IDENTITY_HRP, PLUGIN_NAME, STUB_V1_LEN, STUB_VERSION_P256TAGV2, Stub, StubBinding};
+pub(crate) use backend::AgePivBackend;
+pub(crate) use plugin::{AgeIdentityPlugin, AgeRecipientPlugin};
 
 const MAX_HEADER_LEN: usize = 1024;
 
@@ -135,7 +124,7 @@ async fn handle_connection(agent: AgeAgent, mut stream: UnixStream) -> io::Resul
             let backend = Arc::clone(&agent.backend);
             let rt = Handle::current();
             spawn_blocking(move || {
-                let res = run_recipient_v1(
+                let res = plugin::run_recipient_v1(
                     &std_stream,
                     &std_stream,
                     AgeRecipientPlugin::new(backend, rt),
@@ -153,7 +142,7 @@ async fn handle_connection(agent: AgeAgent, mut stream: UnixStream) -> io::Resul
             let backend = Arc::clone(&agent.backend);
             let rt = Handle::current();
             spawn_blocking(move || {
-                let res = run_identity_v1(
+                let res = plugin::run_identity_v1(
                     &std_stream,
                     &std_stream,
                     AgeIdentityPlugin::new(backend, rt),
@@ -166,14 +155,14 @@ async fn handle_connection(agent: AgeAgent, mut stream: UnixStream) -> io::Resul
             agent.idle_tracker.record_activity();
         }
         "list" => {
-            let output = list_recipients(&*agent.backend, false)
+            let output = query::list_recipients(&*agent.backend, false)
                 .await
                 .map_err(io::Error::other)?;
             write_response_and_shutdown(stream, &output).await?;
             agent.idle_tracker.record_activity();
         }
         "list all" => {
-            let output = list_recipients(&*agent.backend, true)
+            let output = query::list_recipients(&*agent.backend, true)
                 .await
                 .map_err(io::Error::other)?;
             write_response_and_shutdown(stream, &output).await?;
@@ -181,9 +170,9 @@ async fn handle_connection(agent: AgeAgent, mut stream: UnixStream) -> io::Resul
         }
         line if line == "identity" || line.starts_with("identity ") => {
             let args = line.strip_prefix("identity").unwrap_or("").trim();
-            let (serial, slot) = parse_identity_query(args)
+            let (serial, slot) = query::parse_identity_query(args)
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
-            let output = export_identities(&*agent.backend, serial, slot)
+            let output = query::export_identities(&*agent.backend, serial, slot)
                 .await
                 .map_err(io::Error::other)?;
             write_response_and_shutdown(stream, &output).await?;
@@ -223,6 +212,9 @@ mod tests {
         time::{Time, Validity},
     };
     use zeroize::Zeroizing;
+
+    use crate::p256tag::{ParsedP256TagStanza, Recipient};
+    use crate::stub::{Stub, StubBinding};
 
     use super::*;
 

@@ -44,7 +44,7 @@ pub const AGE_PIV_SLOTS: &[Slot] = &[
 ///
 /// Non-retired slots (such as `0x9a`, `0x9c`, `0x9d`, `0x9e`) return `None`.
 #[must_use]
-pub const fn retired_slot_from_byte(byte: u8) -> Option<Slot> {
+pub(crate) const fn retired_slot_from_byte(byte: u8) -> Option<Slot> {
     if byte >= 0x82 && byte <= 0x95 {
         Some(Slot::Retired(byte - 0x81))
     } else {
@@ -56,7 +56,7 @@ pub const fn retired_slot_from_byte(byte: u8) -> Option<Slot> {
 ///
 /// Non-retired slots return `None`.
 #[must_use]
-pub const fn retired_slot_to_byte(slot: Slot) -> Option<u8> {
+pub(crate) const fn retired_slot_to_byte(slot: Slot) -> Option<u8> {
     match slot {
         Slot::Retired(n @ 1..=20) => Some(0x81 + n),
         _ => None,
