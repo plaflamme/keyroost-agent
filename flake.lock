@@ -53,6 +53,24 @@
         "nixpkgs-lib": "nixpkgs-lib_2"
       },
       "locked": {
+        "lastModified": 1796169493,
+        "narHash": "sha256-Ljl9I/IJyDOIfWQtXod8f81JnDgc4HoveQrobekrtX4=",
+        "owner": "hercules-ci",
+        "repo": "flake-parts",
+        "rev": "63bf28d1422cb81de4e64a29cb4c7b92ca5d97fc",
+        "type": "github"
+      },
+      "original": {
+        "owner": "hercules-ci",
+        "repo": "flake-parts",
+        "type": "github"
+      }
+    },
+    "flake-parts_3": {
+      "inputs": {
+        "nixpkgs-lib": "nixpkgs-lib_3"
+      },
+      "locked": {
         "lastModified": 1793576659,
         "narHash": "sha256-V1h85lUaJBQoHFrB2vpXZOE0Ju1MYSnIpsehoVZYlDo=",
         "owner": "hercules-ci",
@@ -88,12 +106,8 @@
     },
     "keyroost": {
       "inputs": {
-        "flake-parts": [
-          "flake-parts"
-        ],
-        "nixpkgs": [
-          "nixpkgs"
-        ]
+        "flake-parts": "flake-parts_2",
+        "nixpkgs": "nixpkgs"
       },
       "locked": {
         "lastModified": 1796034257,
@@ -211,6 +225,21 @@
     },
     "nixpkgs-lib_2": {
       "locked": {
+        "lastModified": 1795928076,
+        "narHash": "sha256-2/n+aJ69nHqhMh3//zNOzohEu5bI29vtIhtXQ6Cns3M=",
+        "owner": "nix-community",
+        "repo": "nixpkgs.lib",
+        "rev": "052e13f3a0d2defdd6ac5024c21fc127d1da09ee",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nix-community",
+        "repo": "nixpkgs.lib",
+        "type": "github"
+      }
+    },
+    "nixpkgs-lib_3": {
+      "locked": {
         "lastModified": 1793504054,
         "narHash": "sha256-ThkfL3D/FhCiZFc9+3BtxwuMmpuK+/bGtXCSo1+yVew=",
         "owner": "nix-community",
@@ -225,6 +254,22 @@
       }
     },
     "nixpkgs_2": {
+      "locked": {
+        "lastModified": 1796087880,
+        "narHash": "sha256-P2MPChVGraSc3Lt8RCUpTwu07reSinLxqmVV/rzq2io=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "c555305170f8bdcc9d420912c04cdf3d6d61d08c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "nixpkgs_3": {
       "locked": {
         "lastModified": 1795761588,
         "narHash": "sha256-lyvlcjA/bJySrgwKiEoIYFNkDJM6aOck6/9gGRm9He4=",
@@ -246,7 +291,7 @@
         "home-manager": "home-manager",
         "keyroost": "keyroost",
         "nix-darwin": "nix-darwin",
-        "nixpkgs": "nixpkgs",
+        "nixpkgs": "nixpkgs_2",
         "rust-flake": "rust-flake",
         "rust-overlay": "rust-overlay",
         "sftcrd": "sftcrd"
@@ -345,23 +390,24 @@
     },
     "sftcrd": {
       "inputs": {
-        "flake-parts": "flake-parts_2",
+        "flake-parts": "flake-parts_3",
         "keyroost": "keyroost_2",
         "nix-darwin": "nix-darwin_2",
-        "nixpkgs": "nixpkgs_2",
+        "nixpkgs": "nixpkgs_3",
         "rust-flake": "rust-flake_2",
         "rust-overlay": "rust-overlay_2"
       },
       "locked": {
-        "lastModified": 1796016456,
-        "narHash": "sha256-KnT9UhdLm0oIb1P91vC16f5WrQ8epJjWd0BTW7k/6qg=",
+        "lastModified": 1796414209,
+        "narHash": "sha256-tMMbBAehWD8OTcowrhufP2Fomc0rL1N1FzGHEYalLCw=",
         "owner": "plaflamme",
         "repo": "sftcrd",
-        "rev": "c1b1799756e122525585c7735a3484d0f91483bc",
+        "rev": "6af50fd7c4ebca11b513e5579f00646c08d0738f",
         "type": "github"
       },
       "original": {
         "owner": "plaflamme",
+        "ref": "v0.1.0",
         "repo": "sftcrd",
         "type": "github"
       }
