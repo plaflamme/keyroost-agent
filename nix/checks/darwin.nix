@@ -50,6 +50,7 @@ let
               users.users.runner.home = "/Users/runner";
 
               environment.systemPackages = [
+                pkgs.age
                 pkgs.openssh
                 pkgs.gnupg
               ];

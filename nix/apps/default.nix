@@ -158,6 +158,7 @@ let
 
         ssh_socket = os.path.expanduser("~/smithd/ssh.socket")
         gpg_socket = os.path.expanduser("~/.gnupg/S.gpg-agent")
+        age_socket = os.path.expanduser("~/smithd/age.socket")
 
         def keyroostctl(
             args,
@@ -196,13 +197,15 @@ let
                     time.sleep(0.2)
             raise AssertionError("Timed out waiting for sshd on 127.0.0.1:22")
 
-        def wait_for_agent_sockets(ssh: bool = True, gpg: bool = False) -> None:
+        def wait_for_agent_sockets(ssh: bool = True, gpg: bool = False, age: bool = False) -> None:
             uid = os.getuid()
             host.succeed(f"launchctl print gui/{uid}/org.nix-community.home.smithd >/dev/null")
             if ssh:
                 host.wait_for_file(ssh_socket)
             if gpg:
                 host.wait_for_file(gpg_socket)
+            if age:
+                host.wait_for_file(age_socket)
 
         def ssh_auth(pub_file) -> str:
             user = os.environ.get("USER", "runner")
@@ -248,6 +251,7 @@ let
               pkgs.python3
               pkgs.coreutils
               pkgs.diffutils
+              pkgs.age
               pkgs.gnupg
               pkgs.openssl
               pkgs.openssh

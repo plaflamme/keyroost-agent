@@ -29,11 +29,8 @@
     host.succeed("openssl x509 -in /tmp/cert-9a.pem -pubkey -noout > /tmp/pubkey-9a.pem")
     ssh_pub_9a = host.succeed("ssh-keygen -i -m PKCS8 -f /tmp/pubkey-9a.pem").strip()
 
-    host.succeed("mkdir -p /home/testuser/.ssh && chmod 700 /home/testuser/.ssh")
-    host.succeed(f"printf '%s\n' '{ssh_pub_9a}' > /home/testuser/.ssh/authorized_keys")
-    host.succeed(
-        "chown -R testuser:users /home/testuser/.ssh && chmod 600 /home/testuser/.ssh/authorized_keys"
-    )
+    run_user('mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"')
+    run_user(f'printf \'%s\\n\' \'{ssh_pub_9a}\' > "$HOME/.ssh/authorized_keys" && chmod 600 "$HOME/.ssh/authorized_keys"')
     host.succeed(f"printf '%s\n' '{ssh_pub_9a}' > /tmp/piv-9a.pub && chmod 644 /tmp/piv-9a.pub")
 
     keyroostctl("piv key generate --slot 82 --mgmt-key env:MGMT --yes")
