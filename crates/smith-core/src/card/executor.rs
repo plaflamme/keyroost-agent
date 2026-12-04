@@ -162,7 +162,9 @@ impl<D: CardDriver> CardExecutor<D> {
                 .collect())
         })
         .await
-        .map_err(|err| crate::Error::Other(Box::new(err)))?
+        .map_err(|err| {
+            crate::Error::Card(format!("{} reader discovery task failed: {err}", D::LABEL))
+        })?
     }
 
     pub(super) async fn execute_on_reader<R>(
@@ -184,9 +186,11 @@ impl<D: CardDriver> CardExecutor<D> {
                     driver.run_ephemeral(&reader, req);
                 })
                 .await
-                .map_err(|err| crate::Error::Other(Box::new(err)))?;
+                .map_err(|err| {
+                    crate::Error::Card(format!("{} ephemeral task failed: {err}", D::LABEL))
+                })?;
                 reply_rx.await.map_err(|_| {
-                    crate::Error::Other(format!("{} ephemeral task dropped reply", D::LABEL).into())
+                    crate::Error::Card(format!("{} ephemeral task dropped reply", D::LABEL))
                 })?
             }
             ExecutorBackend::Persistent(pool) => {
@@ -212,7 +216,7 @@ impl<D: CardDriver> CardExecutor<D> {
                                 );
                             }
                         },
-                        |msg| crate::Error::Other(msg.into()),
+                        |msg| crate::Error::Card(msg.into()),
                     )
                     .await
             }

@@ -9,19 +9,19 @@
     keyroostctl("piv cert generate --slot 9c --subject CN=test-user-rsa --pin env:PIN --mgmt-key env:MGMT --yes")
 
     # Export the certificates, extract the public keys, and convert them to SSH public key format
-    keyroostctl("piv cert export --slot 9a --out /tmp/cert.pem")
-    host.succeed("openssl x509 -in /tmp/cert.pem -pubkey -noout > /tmp/pubkey.pem")
-    expected_pubkey = host.succeed("ssh-keygen -i -m PKCS8 -f /tmp/pubkey.pem").strip()
+    keyroostctl(f"piv cert export --slot 9a --out {tmp_dir}/cert.pem")
+    host.succeed(f"openssl x509 -in {tmp_dir}/cert.pem -pubkey -noout > {tmp_dir}/pubkey.pem")
+    expected_pubkey = host.succeed(f"ssh-keygen -i -m PKCS8 -f {tmp_dir}/pubkey.pem").strip()
     print(f"Expected 9a SSH public key:\n{expected_pubkey}")
 
-    keyroostctl("piv cert export --slot 9c --out /tmp/cert-9c.pem")
-    host.succeed("openssl x509 -in /tmp/cert-9c.pem -pubkey -noout > /tmp/pubkey-9c.pem")
-    expected_rsa_pubkey = host.succeed("ssh-keygen -i -m PKCS8 -f /tmp/pubkey-9c.pem").strip()
+    keyroostctl(f"piv cert export --slot 9c --out {tmp_dir}/cert-9c.pem")
+    host.succeed(f"openssl x509 -in {tmp_dir}/cert-9c.pem -pubkey -noout > {tmp_dir}/pubkey-9c.pem")
+    expected_rsa_pubkey = host.succeed(f"ssh-keygen -i -m PKCS8 -f {tmp_dir}/pubkey-9c.pem").strip()
     print(f"Expected 9c SSH public key:\n{expected_rsa_pubkey}")
 
     # Start smithd in background binding to a unix socket
-    socket = "/tmp/agent.sock"
-    host.succeed(f"smithd --socket {socket} >/tmp/smithd.log 2>&1 &")
+    socket = f"{tmp_dir}/agent.sock"
+    host.succeed(f"smithd --socket {socket} >{tmp_dir}/smithd.log 2>&1 &")
 
     # Wait for the socket to appear
     host.wait_for_file(socket)

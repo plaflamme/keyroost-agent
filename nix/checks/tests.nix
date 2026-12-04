@@ -1,6 +1,7 @@
 lib:
 let
   suites = [
+    "age"
     "core"
     "gpg"
     "ssh"

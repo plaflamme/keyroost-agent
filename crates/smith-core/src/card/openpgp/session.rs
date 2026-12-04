@@ -8,7 +8,7 @@ use crate::card::{
 
 pub(super) fn resolve_openpgp_serial(status: &OpenPgpStatus) -> Result<Serial, crate::Error> {
     status.full_serial().and_then(Serial::new).ok_or_else(|| {
-        crate::Error::Other("OpenPGP card did not report a valid serial number".into())
+        crate::Error::Card("OpenPGP card did not report a valid serial number".into())
     })
 }
 

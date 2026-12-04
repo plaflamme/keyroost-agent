@@ -1,0 +1,37 @@
+[package]
+name = "smith-age"
+version.workspace = true
+edition.workspace = true
+description = "age plugin protocol frontend and C2SP p256tagv2 cryptography for smith-agent"
+
+[dependencies]
+age-core = "0.13"
+age-plugin = "0.8"
+base64 = "0.23"
+bech32 = "0.12"
+hkdf = "0.13"
+hpke = { version = "0.15", default-features = false, features = [
+    "alloc",
+    "chacha",
+    "nistp",
+] }
+p256 = { version = "0.14", features = ["ecdh", "pkcs8", "std"] }
+rand = "0.10"
+sha2 = "0.11"
+smith-core = { path = "../smith-core" }
+subtle = "2"
+tokio = { version = "1", default-features = false, features = ["io-util", "net", "rt"] }
+tracing = "0.1"
+x509-cert = "0.3"
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", default-features = false, features = [
+    "macros",
+    "rt-multi-thread",
+    "time",
+] }
+
+[lints]
+workspace = true

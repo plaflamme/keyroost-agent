@@ -57,11 +57,11 @@ in
         "-o UserKnownHostsFile=/dev/null "
         "-o IdentitiesOnly=yes "
         "-i ${pubKeyFile} "
-        f"-T {shlex.quote(user)}@localhost echo direct-ok 2>/tmp/ssh-direct.log"
+        f"-T {shlex.quote(user)}@localhost echo direct-ok 2>{tmp_dir}/ssh-direct.log"
     ).strip()
     assert direct_out == "direct-ok", f"Expected 'direct-ok', got {direct_out!r}"
 
-    direct_log = host.succeed("cat /tmp/ssh-direct.log")
+    direct_log = host.succeed(f"cat {tmp_dir}/ssh-direct.log")
     assert "get_agent_identities: bound agent to hostkey" in direct_log, (
         f"Expected OpenSSH to bind agent to hostkey:\n{direct_log}"
     )
@@ -74,7 +74,7 @@ in
         "-o UserKnownHostsFile=/dev/null "
         "-o IdentitiesOnly=yes "
         "-i ${pubKeyFile} "
-        f"-T {shlex.quote(user)}@localhost echo forwarded-ok 2>/tmp/ssh-hop2.log"
+        f"-T {shlex.quote(user)}@localhost echo forwarded-ok 2>{tmp_dir}/ssh-hop2.log"
     )
     forwarded_out = run_user(
         "ssh -n -A -vv "
@@ -83,16 +83,16 @@ in
         "-o UserKnownHostsFile=/dev/null "
         "-o IdentitiesOnly=yes "
         "-i ${pubKeyFile} "
-        f"-T {shlex.quote(user)}@localhost {shlex.quote(inner_cmd)} 2>/tmp/ssh-hop1.log"
+        f"-T {shlex.quote(user)}@localhost {shlex.quote(inner_cmd)} 2>{tmp_dir}/ssh-hop1.log"
     ).strip()
     assert forwarded_out == "forwarded-ok", f"Expected 'forwarded-ok', got {forwarded_out!r}"
 
-    hop1_log = host.succeed("cat /tmp/ssh-hop1.log")
+    hop1_log = host.succeed(f"cat {tmp_dir}/ssh-hop1.log")
     assert "get_agent_identities: bound agent to hostkey" in hop1_log, (
         f"Expected outer forwarding OpenSSH hop to bind agent to hostkey:\n{hop1_log}"
     )
 
-    hop2_log = host.succeed("cat /tmp/ssh-hop2.log")
+    hop2_log = host.succeed(f"cat {tmp_dir}/ssh-hop2.log")
     assert "get_agent_identities: bound agent to hostkey" in hop2_log, (
         f"Expected inner forwarded OpenSSH hop to bind agent to hostkey:\n{hop2_log}"
     )

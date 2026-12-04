@@ -328,7 +328,9 @@ mod tests {
                 Ok(vec![(test_identity(0x33, "new"), TestMeta(20))]),
             ],
             vec![
-                Err(SshError::from(smith_core::Error::MockTransport)),
+                Err(SshError::from(smith_core::Error::Transport(
+                    keyroost_transport::TransportError::Pcsc(pcsc::Error::RemovedCard),
+                ))),
                 Ok(CardOperationOutcome::Completed(sig.clone())),
             ],
         );

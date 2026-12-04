@@ -192,7 +192,7 @@ impl GpgCardBackend for MockCard {
         std::future::ready(
             st.sign_responses
                 .pop_front()
-                .unwrap_or_else(|| Ok(CardOperationOutcome::NotFound)),
+                .unwrap_or(Ok(CardOperationOutcome::NotFound)),
         )
     }
 
@@ -215,7 +215,7 @@ impl GpgCardBackend for MockCard {
         std::future::ready(
             st.rsa_decrypt_responses
                 .pop_front()
-                .unwrap_or_else(|| Ok(CardOperationOutcome::NotFound)),
+                .unwrap_or(Ok(CardOperationOutcome::NotFound)),
         )
     }
 
@@ -238,7 +238,7 @@ impl GpgCardBackend for MockCard {
         std::future::ready(
             st.ecdh_decrypt_responses
                 .pop_front()
-                .unwrap_or_else(|| Ok(CardOperationOutcome::NotFound)),
+                .unwrap_or(Ok(CardOperationOutcome::NotFound)),
         )
     }
 

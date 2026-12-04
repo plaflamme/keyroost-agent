@@ -67,18 +67,18 @@ in
     )
     assert "${signKeygrip}" in secret_keys, f"Missing Sign keygrip in --list-secret-keys:\n{secret_keys}"
 
-    run_user("printf 'hello gpg signing\n' > /tmp/payload")
+    run_user(f"printf 'hello gpg signing\n' > {tmp_dir}/payload")
 
     # Cancelled pinentry must fail signing
     pinentry.cancel()
     run_user_fail(
-        "gpg --batch --no-autostart --detach-sign -u ${fingerprint} -o /tmp/payload.sig /tmp/payload"
+        f"gpg --batch --no-autostart --detach-sign -u ${fingerprint} -o {tmp_dir}/payload.sig {tmp_dir}/payload"
     )
 
     # Valid PIN produces a signature verified by gpg --verify
     pinentry.set_responses("123456")
-    run_user("gpg --batch --no-autostart --detach-sign -u ${fingerprint} -o /tmp/payload.sig /tmp/payload")
-    run_user("gpg --batch --no-autostart --verify /tmp/payload.sig /tmp/payload")
+    run_user(f"gpg --batch --no-autostart --detach-sign -u ${fingerprint} -o {tmp_dir}/payload.sig {tmp_dir}/payload")
+    run_user(f"gpg --batch --no-autostart --verify {tmp_dir}/payload.sig {tmp_dir}/payload")
 
     # Verify mockPinentry was invoked with the GPG key description and GETPIN count
     pinentry_log = pinentry.read_log()

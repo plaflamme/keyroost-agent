@@ -25,8 +25,8 @@ in
 
   testScript = ''
     # Start smithd in background binding to a unix socket
-    socket = "/tmp/agent.sock"
-    host.succeed(f"smithd --socket {socket} >/tmp/smithd.log 2>&1 &")
+    socket = f"{tmp_dir}/agent.sock"
+    host.succeed(f"smithd --socket {socket} >{tmp_dir}/smithd.log 2>&1 &")
     host.wait_for_file(socket)
 
     # Verify ssh-add -L lists the pre-configured Auth and Sign identities
@@ -37,7 +37,7 @@ in
     ])
     assert agent_output == expected_output, f"Expected:\n{expected_output!r}\nGot:\n{agent_output!r}"
 
-    host.succeed("printf 'hello openpgp signing\n' > /tmp/payload")
+    host.succeed(f"printf 'hello openpgp signing\n' > {tmp_dir}/payload")
 
     slots = [
         ("auth@example", "${authPubFile}", "${authAllowedSigners}"),
@@ -47,13 +47,13 @@ in
     for principal, pub_file, allowed_signers in slots:
         # Test cancelled pinentry
         pinentry.cancel()
-        host.fail(f"SSH_AUTH_SOCK={socket} ssh-keygen -Y sign -f {pub_file} -n file /tmp/payload")
+        host.fail(f"SSH_AUTH_SOCK={socket} ssh-keygen -Y sign -f {pub_file} -n file {tmp_dir}/payload")
 
         # Provide valid OpenPGP user PIN, sign, and verify
         pinentry.set_responses("123456")
-        host.succeed(f"SSH_AUTH_SOCK={socket} ssh-keygen -Y sign -f {pub_file} -n file /tmp/payload")
-        host.succeed(f"ssh-keygen -Y verify -f {allowed_signers} -I {principal} -n file -s /tmp/payload.sig < /tmp/payload")
-        host.succeed("rm -f /tmp/payload.sig")
+        host.succeed(f"SSH_AUTH_SOCK={socket} ssh-keygen -Y sign -f {pub_file} -n file {tmp_dir}/payload")
+        host.succeed(f"ssh-keygen -Y verify -f {allowed_signers} -I {principal} -n file -s {tmp_dir}/payload.sig < {tmp_dir}/payload")
+        host.succeed(f"rm -f {tmp_dir}/payload.sig")
 
     # Verify mockPinentry was invoked with the expected card description and GETPIN count
     pinentry_log = pinentry.read_log()

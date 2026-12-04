@@ -1,0 +1,15 @@
+[package]
+name = "age-plugin-smith-agent"
+version.workspace = true
+edition.workspace = true
+description = "Thin age plugin CLI proxy for smithd"
+
+[[bin]]
+name = "age-plugin-smith-agent"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+
+[lints]
+workspace = true

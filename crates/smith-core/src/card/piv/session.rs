@@ -57,7 +57,7 @@ pub(super) fn resolve_piv_serial(
         return Ok(serial);
     }
 
-    Err(crate::Error::Other(
+    Err(crate::Error::Card(
         "PIV card did not report a serial number".into(),
     ))
 }
@@ -91,6 +91,15 @@ impl PivSigner for BoundPivSession<'_, '_> {
         prepared: &[u8],
     ) -> Result<Vec<u8>, TransportError> {
         self.session.sign(slot, alg, prepared)
+    }
+
+    fn key_agree(
+        &mut self,
+        slot: Slot,
+        alg: KeyAlg,
+        peer_public_key: &[u8],
+    ) -> Result<Vec<u8>, TransportError> {
+        self.session.key_agree(slot, alg, peer_public_key)
     }
 }
 

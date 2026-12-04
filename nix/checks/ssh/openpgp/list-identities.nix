@@ -10,8 +10,8 @@
     serial = info["serial"].upper()
 
     # Start smithd in background binding to a unix socket
-    socket = "/tmp/agent.sock"
-    host.succeed(f"smithd --socket {socket} >/tmp/smithd.log 2>&1 &")
+    socket = f"{tmp_dir}/agent.sock"
+    host.succeed(f"smithd --socket {socket} >{tmp_dir}/smithd.log 2>&1 &")
     host.wait_for_file(socket)
 
     # Query smithd via ssh-add -L to list public keys

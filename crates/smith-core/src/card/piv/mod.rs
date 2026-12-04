@@ -4,8 +4,13 @@ mod slots;
 
 use std::sync::{Arc, mpsc};
 
-use keyroost_piv::{KeyAlg, PublicKey, Slot};
+pub use keyroost_piv::{
+    KeyAlg as PivKeyAlg, PinPolicy as PivPinPolicy, PublicKey as PivPublicKey, Slot as PivSlot,
+    TouchPolicy as PivTouchPolicy,
+};
+use keyroost_piv::{KeyAlg, PinPolicy, PublicKey, Slot, TouchPolicy};
 use keyroost_transport::{PivSession, TransportError};
+use zeroize::Zeroizing;
 
 use crate::{
     ConnectionMode,
@@ -21,7 +26,10 @@ use crate::{
     pinentry::{PinProvider, PinentryEnv},
 };
 
-use ops::{PivSlotSession, list_keys_in_session, sign_raw_in_session};
+use ops::{
+    PivSlotSession, key_agree_in_session, list_keys_in_session, read_certificate_in_session,
+    read_certificates_in_session, sign_raw_in_session,
+};
 use session::{
     BoundPivSession, PivSessionOpener, SystemPivOpener, probe_yubikey_otp_serial,
     resolve_piv_serial,
@@ -37,6 +45,15 @@ pub struct PivKeyInfo {
     pub serial: Serial,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PivCertificateInfo {
+    pub slot: Slot,
+    pub serial: Serial,
+    pub cert_der: Vec<u8>,
+    pub pin_policy: Option<PinPolicy>,
+    pub touch_policy: Option<TouchPolicy>,
+}
+
 #[derive(Clone)]
 struct PivConfig {
     slots: Vec<Slot>,
@@ -48,6 +65,15 @@ enum PivRequest {
         refresh: bool,
         reply: WorkerReply<(Serial, Vec<PivKeyInfo>)>,
     },
+    ReadCertificates {
+        slots: Vec<Slot>,
+        reply: WorkerReply<(Serial, Vec<PivCertificateInfo>)>,
+    },
+    ReadCertificate {
+        slot: Slot,
+        expected_serial: Serial,
+        reply: WorkerReply<(Serial, CardOperationOutcome<PivCertificateInfo>)>,
+    },
     SignRaw {
         slot: Slot,
         key_alg: KeyAlg,
@@ -57,6 +83,15 @@ enum PivRequest {
         prompt_env: Option<Box<PinentryEnv>>,
         reply: WorkerReply<(Serial, CardOperationOutcome<Vec<u8>>)>,
     },
+    KeyAgree {
+        slot: Slot,
+        key_alg: KeyAlg,
+        expected_serial: Serial,
+        peer_public_key: Vec<u8>,
+        prompt_desc: Option<String>,
+        prompt_env: Option<Box<PinentryEnv>>,
+        reply: WorkerReply<(Serial, CardOperationOutcome<Zeroizing<Vec<u8>>>)>,
+    },
 }
 
 impl WorkerRequest<crate::Error> for PivRequest {
@@ -65,7 +100,16 @@ impl WorkerRequest<crate::Error> for PivRequest {
             Self::ListKeys { reply, .. } => {
                 let _ = reply.send(Err(err));
             }
+            Self::ReadCertificates { reply, .. } => {
+                let _ = reply.send(Err(err));
+            }
+            Self::ReadCertificate { reply, .. } => {
+                let _ = reply.send(Err(err));
+            }
             Self::SignRaw { reply, .. } => {
+                let _ = reply.send(Err(err));
+            }
+            Self::KeyAgree { reply, .. } => {
                 let _ = reply.send(Err(err));
             }
         }
@@ -73,16 +117,7 @@ impl WorkerRequest<crate::Error> for PivRequest {
 }
 
 fn is_piv_skippable_error(err: &crate::Error) -> bool {
-    if err.is_transport_error() {
-        return true;
-    }
-    let crate::Error::Other(inner) = err else {
-        return false;
-    };
-    matches!(
-        inner.downcast_ref::<TransportError>(),
-        Some(TransportError::NoPivApplet)
-    )
+    err.is_transport_error() || matches!(err, crate::Error::Transport(TransportError::NoPivApplet))
 }
 
 fn execute_piv_request(
@@ -102,6 +137,20 @@ fn execute_piv_request(
             })();
             reply_and_check_fatal(reply, result, crate::Error::is_transport_error)
         }
+        PivRequest::ReadCertificates { slots, reply } => {
+            let result = read_certificates_in_session(&slots, session, *serial)
+                .map(|certs| (*serial, certs));
+            reply_and_check_fatal(reply, result, crate::Error::is_transport_error)
+        }
+        PivRequest::ReadCertificate {
+            slot,
+            expected_serial,
+            reply,
+        } => {
+            let result = read_certificate_in_session(session, slot, *serial, expected_serial)
+                .map(|outcome| (*serial, outcome));
+            reply_and_check_fatal(reply, result, crate::Error::is_transport_error)
+        }
         PivRequest::SignRaw {
             slot,
             key_alg,
@@ -118,6 +167,29 @@ fn execute_piv_request(
                 *serial,
                 expected_serial,
                 &prepared,
+                config.pin_provider.as_ref(),
+                prompt_desc.as_deref(),
+                prompt_env.as_deref(),
+            )
+            .map(|outcome| (*serial, outcome));
+            reply_and_check_fatal(reply, result, crate::Error::is_transport_error)
+        }
+        PivRequest::KeyAgree {
+            slot,
+            key_alg,
+            expected_serial,
+            peer_public_key,
+            prompt_desc,
+            prompt_env,
+            reply,
+        } => {
+            let result = key_agree_in_session(
+                session,
+                slot,
+                key_alg,
+                *serial,
+                expected_serial,
+                &peer_public_key,
                 config.pin_provider.as_ref(),
                 prompt_desc.as_deref(),
                 prompt_env.as_deref(),
@@ -343,6 +415,50 @@ impl PivCard {
             .await
     }
 
+    /// Read raw DER certificates and slot policies for `slots` across matching readers.
+    ///
+    /// Empty slots and non-PIV readers are skipped.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if communicating with PC/SC fails.
+    pub async fn read_certificates(
+        &self,
+        slots: &[Slot],
+    ) -> Result<Vec<PivCertificateInfo>, crate::Error> {
+        let slots = dedup_slots(slots.to_vec());
+        if slots.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.executor
+            .scan_readers(|reply| PivRequest::ReadCertificates {
+                slots: slots.clone(),
+                reply,
+            })
+            .await
+    }
+
+    /// Read the raw DER certificate and slot policy for `slot` on card `expected_serial`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if communicating with PC/SC fails.
+    pub async fn read_certificate(
+        &self,
+        expected_serial: Serial,
+        slot: Slot,
+    ) -> Result<CardOperationOutcome<PivCertificateInfo>, crate::Error> {
+        self.executor
+            .route_operation(expected_serial, |expected, reply| {
+                PivRequest::ReadCertificate {
+                    slot,
+                    expected_serial: expected,
+                    reply,
+                }
+            })
+            .await
+    }
+
     /// Sign `prepared` input using the PIV key in `slot` on card `expected_serial`.
     ///
     /// # Errors
@@ -363,6 +479,34 @@ impl PivCard {
                 key_alg,
                 expected_serial: expected,
                 prepared: prepared.to_vec(),
+                prompt_desc: prompt_desc.map(ToOwned::to_owned),
+                prompt_env: prompt_env.cloned().map(Box::new),
+                reply,
+            })
+            .await
+    }
+
+    /// Perform ECDH key agreement with `peer_public_key` using the PIV key in `slot` on card
+    /// `expected_serial`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if communicating with PC/SC or verifying the PIN fails.
+    pub async fn key_agree(
+        &self,
+        slot: Slot,
+        key_alg: KeyAlg,
+        expected_serial: Serial,
+        peer_public_key: &[u8],
+        prompt_desc: Option<&str>,
+        prompt_env: Option<&PinentryEnv>,
+    ) -> Result<CardOperationOutcome<Zeroizing<Vec<u8>>>, crate::Error> {
+        self.executor
+            .route_operation(expected_serial, |expected, reply| PivRequest::KeyAgree {
+                slot,
+                key_alg,
+                expected_serial: expected,
+                peer_public_key: peer_public_key.to_vec(),
                 prompt_desc: prompt_desc.map(ToOwned::to_owned),
                 prompt_env: prompt_env.cloned().map(Box::new),
                 reply,
@@ -546,6 +690,23 @@ mod tests {
                 .push((self.reader.clone(), self.entry.serial));
             Ok(self.entry.signature.clone())
         }
+
+        fn key_agree(
+            &mut self,
+            _slot: Slot,
+            _alg: KeyAlg,
+            _peer_public_key: &[u8],
+        ) -> Result<Vec<u8>, TransportError> {
+            if self.entry.pin_policy == PinPolicy::Once && !self.verified {
+                return Err(TransportError::PivSecurityNotSatisfied);
+            }
+            self.state
+                .lock()
+                .unwrap()
+                .sign_calls
+                .push((self.reader.clone(), self.entry.serial));
+            Ok(self.entry.signature.clone())
+        }
     }
 
     impl PivSlotSession for MockOpenPivSession {
@@ -595,7 +756,9 @@ mod tests {
                     .map(|(_, entry)| entry.clone())
             };
             let Some(entry) = entry else {
-                return Err(crate::Error::MockTransport);
+                return Err(crate::Error::Transport(TransportError::Pcsc(
+                    pcsc::Error::RemovedCard,
+                )));
             };
             if entry.no_piv_applet {
                 return Err(TransportError::NoPivApplet.into());
@@ -923,5 +1086,97 @@ mod tests {
         assert_eq!(missing, CardOperationOutcome::NotFound);
         assert_eq!(pin_provider.pinentry().prompts(), prompts_before);
         assert_eq!(opener.verify_calls().len(), verifies_before);
+    }
+
+    #[tokio::test]
+    async fn read_certificates_and_key_agree_route_across_cards() {
+        let cert_a = test_ed25519_cert(0x11);
+        let cert_b = test_ed25519_cert(0x22);
+        let opener = Arc::new(MockPivOpener::new(vec![
+            ("Yubico YubiKey CCID 00 00".to_owned(), {
+                let mut e = mock_piv_entry(1001, 0x11, 0xAA);
+                e.cert_9a = Some(cert_a.clone());
+                e
+            }),
+            (
+                "Yubico YubiKey FIDO Only 01 00".to_owned(),
+                MockPivReaderEntry {
+                    no_piv_applet: true,
+                    ..mock_piv_entry(3003, 0x33, 0xCC)
+                },
+            ),
+            ("Yubico YubiKey CCID 02 00".to_owned(), {
+                let mut e = mock_piv_entry(2002, 0x22, 0xBB);
+                e.cert_9a = Some(cert_b.clone());
+                e
+            }),
+        ]));
+
+        let card = PivCard::with_opener(
+            super::CardFilter::default(),
+            Some(vec![Slot::Authentication]),
+            Arc::new(DirectPinProvider::new(MockPinentry::new(Some("123456")))),
+            ConnectionMode::Ephemeral,
+            Arc::clone(&opener) as Arc<dyn super::PivSessionOpener>,
+        );
+
+        let certs = card
+            .read_certificates(&[Slot::Authentication, Slot::Retired(1)])
+            .await
+            .unwrap();
+        assert_eq!(
+            certs,
+            vec![
+                super::PivCertificateInfo {
+                    slot: Slot::Authentication,
+                    serial: serial(1001),
+                    cert_der: cert_a.clone(),
+                    pin_policy: Some(PinPolicy::Once),
+                    touch_policy: Some(keyroost_piv::TouchPolicy::Never),
+                },
+                super::PivCertificateInfo {
+                    slot: Slot::Authentication,
+                    serial: serial(2002),
+                    cert_der: cert_b,
+                    pin_policy: Some(PinPolicy::Once),
+                    touch_policy: Some(keyroost_piv::TouchPolicy::Never),
+                },
+            ]
+        );
+
+        assert_eq!(
+            card.read_certificate(serial(1001), Slot::Authentication)
+                .await
+                .unwrap(),
+            CardOperationOutcome::Completed(super::PivCertificateInfo {
+                slot: Slot::Authentication,
+                serial: serial(1001),
+                cert_der: cert_a,
+                pin_policy: Some(PinPolicy::Once),
+                touch_policy: Some(keyroost_piv::TouchPolicy::Never),
+            })
+        );
+        assert_eq!(
+            card.read_certificate(serial(1001), Slot::Retired(1))
+                .await
+                .unwrap(),
+            CardOperationOutcome::NotFound
+        );
+
+        let shared = card
+            .key_agree(
+                Slot::Authentication,
+                KeyAlg::EccP256,
+                serial(2002),
+                &[0x04; 65],
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            shared,
+            CardOperationOutcome::Completed(zeroize::Zeroizing::new(vec![0xBB; 64]))
+        );
     }
 }
