@@ -36,6 +36,9 @@ pub struct Stub {
     pub slot: Slot,
     /// Key-binding payload for this stub version.
     pub binding: StubBinding,
+    /// Validated 38-byte binary representation, only constructible via [`Stub::new`]
+    /// or [`Stub::from_bytes`].
+    bytes: [u8; STUB_V1_LEN],
 }
 
 impl Stub {
@@ -46,40 +49,34 @@ impl Stub {
     ///
     /// Returns [`AgeError::InvalidStub`] if `serial` exceeds `u32::MAX` or `slot` is not retired.
     pub fn new(serial: Serial, slot: Slot, binding: StubBinding) -> Result<Self, AgeError> {
-        let _ = u32::try_from(serial.get())
+        let serial_u32 = u32::try_from(serial.get())
             .map_err(|_| AgeError::InvalidStub("PIV serial exceeds 32-bit range".into()))?;
-        if retired_slot_to_byte(slot).is_none() {
-            return Err(AgeError::InvalidStub(format!(
+        let slot_byte = retired_slot_to_byte(slot).ok_or_else(|| {
+            AgeError::InvalidStub(format!(
                 "slot {slot:?} is not a PIV retired slot (0x82..=0x95)"
-            )));
+            ))
+        })?;
+        let mut bytes = [0u8; STUB_V1_LEN];
+        bytes[0..4].copy_from_slice(&serial_u32.to_le_bytes());
+        bytes[4] = slot_byte;
+        match binding {
+            StubBinding::Tag(tag) => {
+                bytes[5] = STUB_VERSION_P256TAGV2;
+                bytes[6..38].copy_from_slice(&tag);
+            }
         }
         Ok(Self {
             serial,
             slot,
             binding,
+            bytes,
         })
     }
 
     /// Encode this stub into its 38-byte binary representation.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `self` was constructed directly with a non-retired slot or a serial
-    /// exceeding `u32::MAX` (use [`Stub::new`] to validate fields at construction).
     #[must_use]
-    pub fn to_bytes(&self) -> [u8; STUB_V1_LEN] {
-        let mut out = [0u8; STUB_V1_LEN];
-        let serial_u32 = u32::try_from(self.serial.get()).expect("validated 32-bit PIV serial");
-        let slot_byte = retired_slot_to_byte(self.slot).expect("validated PIV retired slot");
-        out[0..4].copy_from_slice(&serial_u32.to_le_bytes());
-        out[4] = slot_byte;
-        match self.binding {
-            StubBinding::Tag(tag) => {
-                out[5] = STUB_VERSION_P256TAGV2;
-                out[6..38].copy_from_slice(&tag);
-            }
-        }
-        out
+    pub const fn to_bytes(&self) -> [u8; STUB_V1_LEN] {
+        self.bytes
     }
 
     /// Decode a binary stub payload, rejecting legacy 9-byte stubs, unknown
@@ -128,11 +125,7 @@ impl Stub {
 
         let mut tag = [0u8; 32];
         tag.copy_from_slice(&bytes[6..38]);
-        Ok(Self {
-            serial,
-            slot,
-            binding: StubBinding::Tag(tag),
-        })
+        Self::new(serial, slot, StubBinding::Tag(tag))
     }
 
     /// Encode this stub as an uppercase Bech32 age plugin identity string

@@ -9,8 +9,10 @@ use age_core::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
 
-pub use identity::{AgeIdentityPlugin, run_identity_v1};
-pub use recipient::{AgeRecipientPlugin, run_recipient_v1};
+pub use identity::AgeIdentityPlugin;
+pub(crate) use identity::run_identity_v1;
+pub use recipient::AgeRecipientPlugin;
+pub(crate) use recipient::run_recipient_v1;
 
 pub(super) const PLUGIN_IDENTITY_PREFIX: &str = "AGE-PLUGIN-";
 

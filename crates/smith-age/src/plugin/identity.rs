@@ -222,7 +222,7 @@ impl IdentityPluginV1 for AgeIdentityPlugin {
 ///
 /// Returns an `io::Error` if reading from `reader` or writing to `writer` fails,
 /// or if the peer sends malformed plugin protocol stanzas.
-pub fn run_identity_v1<R: Read, W: Write>(
+pub(crate) fn run_identity_v1<R: Read, W: Write>(
     reader: R,
     writer: W,
     mut plugin: impl IdentityPluginV1,

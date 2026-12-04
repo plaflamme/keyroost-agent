@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 
 use smith_core::card::{CardOperationOutcome, PivCertificateInfo, PivSlot as Slot, Serial};
+use tracing::debug;
 
 use crate::{
     backend::{
@@ -81,8 +82,17 @@ pub async fn list_recipients(
         if !include_all && retired_slot_to_byte(cert.slot).is_none() {
             continue;
         }
-        let Ok(parsed) = parse_piv_p256_certificate(&cert.cert_der) else {
-            continue;
+        let parsed = match parse_piv_p256_certificate(&cert.cert_der) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                debug!(
+                    serial = %cert.serial,
+                    slot = ?cert.slot,
+                    error = %err,
+                    "skipping PIV slot: certificate is not parsable as P-256"
+                );
+                continue;
+            }
         };
         let recipient = Recipient::from_public_key(parsed.public_key);
         write_cert_metadata(&mut out, &cert, &parsed);
@@ -139,8 +149,17 @@ pub async fn export_identities(
         if retired_slot_to_byte(cert.slot).is_none() {
             continue;
         }
-        let Ok(parsed) = parse_piv_p256_certificate(&cert.cert_der) else {
-            continue;
+        let parsed = match parse_piv_p256_certificate(&cert.cert_der) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                debug!(
+                    serial = %cert.serial,
+                    slot = ?cert.slot,
+                    error = %err,
+                    "skipping PIV slot: certificate is not parsable as P-256"
+                );
+                continue;
+            }
         };
         let recipient = Recipient::from_public_key(parsed.public_key);
         let stub = Stub::new(

@@ -177,7 +177,7 @@ impl RecipientPluginV1 for AgeRecipientPlugin {
 ///
 /// Returns an `io::Error` if reading from `reader` or writing to `writer` fails,
 /// or if the peer sends malformed plugin protocol stanzas.
-pub fn run_recipient_v1<R: Read, W: Write>(
+pub(crate) fn run_recipient_v1<R: Read, W: Write>(
     reader: R,
     writer: W,
     mut plugin: impl RecipientPluginV1,

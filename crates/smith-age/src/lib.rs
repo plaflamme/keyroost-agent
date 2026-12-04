@@ -29,7 +29,8 @@ pub use p256tag::{
     BODY_LEN, ENC_LEN, HPKE_INFO, ParsedP256TagStanza, RECIPIENT_HRP, Recipient, STANZA_TAG,
     TAG_LEN, compute_p256tagv2_tag, tag_matches, unwrap_p256tagv2_stanza,
 };
-pub use plugin::{AgeIdentityPlugin, AgeRecipientPlugin, run_identity_v1, run_recipient_v1};
+pub use plugin::{AgeIdentityPlugin, AgeRecipientPlugin};
+use plugin::{run_identity_v1, run_recipient_v1};
 pub use query::{export_identities, list_recipients, parse_identity_query};
 pub use stub::{IDENTITY_HRP, PLUGIN_NAME, STUB_V1_LEN, STUB_VERSION_P256TAGV2, Stub, StubBinding};
 
