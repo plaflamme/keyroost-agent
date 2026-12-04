@@ -5,6 +5,7 @@
 pub mod backend;
 pub mod error;
 pub mod p256tag;
+mod piv_pk;
 pub mod plugin;
 pub mod query;
 pub mod stub;

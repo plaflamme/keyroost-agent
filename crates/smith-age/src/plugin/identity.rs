@@ -15,12 +15,12 @@ use age_plugin::{
 };
 use smith_core::card::{CardOperationOutcome, Serial};
 use subtle::ConstantTimeEq;
-use zeroize::Zeroizing;
 
 use crate::{
     backend::{AgePivBackend, parse_piv_p256_certificate, retired_slot_to_byte},
     error::AgeError,
     p256tag::{Recipient, RecipientLine, STANZA_TAG},
+    piv_pk::{PivDhP256HkdfSha256, PivKemPrivateKey},
     stub::{PLUGIN_NAME, Stub, StubBinding},
 };
 
@@ -82,24 +82,6 @@ impl AgeIdentityPlugin {
 
         cache.insert(key, result.clone());
         result
-    }
-
-    fn ecdh_p256(
-        &self,
-        stub: &Stub,
-        peer_public_key: &[u8],
-    ) -> Result<Zeroizing<[u8; 32]>, AgeError> {
-        match self.rt.block_on(self.backend.key_agree(
-            stub.serial,
-            stub.slot,
-            peer_public_key,
-            None,
-            None,
-        ))? {
-            CardOperationOutcome::Completed(dh) => Ok(dh),
-            CardOperationOutcome::UserCancelled => Err(AgeError::UserCancelled),
-            CardOperationOutcome::NotFound => Err(AgeError::NotFound),
-        }
     }
 }
 
@@ -178,9 +160,16 @@ impl IdentityPluginV1 for AgeIdentityPlugin {
                         }
                     };
 
-                    match line.unwrap_file_key(&recipient, |peer_public_key| {
-                        self.ecdh_p256(&stub, peer_public_key)
-                    }) {
+                    let sk_recip = PivKemPrivateKey::new(
+                        &*self.backend,
+                        &self.rt,
+                        &stub,
+                        recipient.hpke_public_key(),
+                    );
+                    match line
+                        .unwrap_file_key::<PivDhP256HkdfSha256<'_>>(&recipient, &sk_recip)
+                        .map_err(|err| sk_recip.take_error().unwrap_or(err))
+                    {
                         Ok(file_key) => {
                             unwrapped = Some(file_key);
                             break;

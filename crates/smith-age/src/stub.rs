@@ -79,6 +79,16 @@ impl Stub {
         self.bytes
     }
 
+    /// Human-readable PIN prompt description for unlocking this identity on the smart card.
+    #[must_use]
+    pub(crate) fn pin_prompt_description(&self) -> String {
+        format!(
+            "Please unlock age identity (PIV slot {:02x} on card {})",
+            self.slot.key_ref(),
+            self.serial,
+        )
+    }
+
     /// Decode a binary stub payload, rejecting legacy 9-byte stubs, unknown
     /// versions, non-retired slots, zero serials, and truncated or trailing bytes.
     ///

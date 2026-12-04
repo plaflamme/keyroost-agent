@@ -2,23 +2,20 @@ use std::{fmt, str::FromStr};
 
 use age_core::{
     format::{FILE_KEY_BYTES, FileKey, Stanza},
-    primitives::{bech32_encode_to_fmt, hpke_seal},
+    primitives::{bech32_encode_to_fmt, hpke_open, hpke_seal},
     secrecy::ExposeSecret,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
 use bech32::{Bech32, Hrp, primitives::decode::CheckedHrpstring};
 use hkdf::Hkdf;
 use hpke::{
-    Deserializable, OpModeR, Serializable,
-    aead::{AeadCtxR, ChaCha20Poly1305},
-    kdf::{HkdfSha256, Kdf as KdfTrait},
-    kem::{DhP256HkdfSha256, Kem as KemTrait, SharedSecret},
+    Deserializable, Serializable,
+    kem::{DhP256HkdfSha256, Kem as KemTrait},
 };
 use p256::elliptic_curve::sec1::{FromSec1Point, ToSec1Point};
 use rand::CryptoRng;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use zeroize::Zeroizing;
 
 use crate::error::AgeError;
 
@@ -39,9 +36,6 @@ const ENC_LEN: usize = 65;
 
 /// Byte length of a `p256tagv2` stanza body (`16B FileKey + 16B Poly1305 tag`).
 const BODY_LEN: usize = 32;
-
-/// RFC 9180 §4.1 KEM suite ID for `DHKEM(P-256, HKDF-SHA256)` (`"KEM" || I2OSP(0x0010, 2)`).
-const P256_KEM_SUITE_ID: &[u8; 5] = b"KEM\x00\x10";
 
 /// C2SP `p256tagv2` recipient (`age1tag1...`) backed by a compressed 33-byte P-256 public key.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,10 +102,10 @@ impl Recipient {
         self.compressed.as_bytes()
     }
 
-    /// Returns the 65-byte uncompressed SEC-1 encoding (`0x04 || x || y`) of the public key.
+    /// Returns the cached HPKE public key for this recipient.
     #[must_use]
-    fn uncompressed_bytes(&self) -> [u8; 65] {
-        self.pk_recip.to_bytes().into()
+    pub(crate) const fn hpke_public_key(&self) -> &<DhP256HkdfSha256 as KemTrait>::PublicKey {
+        &self.pk_recip
     }
 
     /// Returns `SHA-256(compressed_33B)`.
@@ -269,61 +263,38 @@ impl RecipientLine {
         self.matches_pk_sha256(&recipient.pk_sha256())
     }
 
-    /// Unwrap this `p256tagv2` stanza using a synchronous `ecdh_p256` callback.
+    /// Unwrap this `p256tagv2` stanza using an HPKE `Kem` private key `sk_recip`.
     ///
-    /// Enforces constant-time tag matching against `recipient` before invoking `ecdh_p256`.
+    /// Enforces constant-time tag matching against `recipient` before attempting HPKE decapsulation.
     ///
     /// # Errors
     ///
     /// Returns [`AgeError::TagMismatch`] if the 4-byte tag does not match `recipient`,
-    /// any [`AgeError`] returned by `ecdh_p256` (such as [`AgeError::UserCancelled`],
-    /// [`AgeError::NotFound`], or [`AgeError::Card`]), or [`AgeError::Crypto`] if
-    /// HPKE decryption fails.
-    pub(crate) fn unwrap_file_key<F>(
+    /// or [`AgeError::Crypto`] if HPKE decryption fails.
+    pub(crate) fn unwrap_file_key<K>(
         &self,
         recipient: &Recipient,
-        ecdh_p256: F,
+        sk_recip: &K::PrivateKey,
     ) -> Result<FileKey, AgeError>
     where
-        F: FnOnce(&[u8]) -> Result<Zeroizing<[u8; 32]>, AgeError>,
+        K: KemTrait<EncappedKey = <DhP256HkdfSha256 as KemTrait>::EncappedKey>,
     {
         if !self.matches_recipient(recipient) {
             return Err(AgeError::TagMismatch);
         }
 
-        let enc_bytes = self.enc.to_bytes();
-        let dh = ecdh_p256(enc_bytes.as_slice())?;
+        let plaintext = hpke_open::<K>(&self.enc, sk_recip, HPKE_INFO, &self.body)
+            .map_err(|err| AgeError::Crypto(format!("HPKE open failed: {err}")))?;
 
-        // RFC 9180 §4.1 DHKEM(P-256, HKDF-SHA256):
-        // kem_context = concat(enc, pkRm)
-        // shared_secret = ExtractAndExpand(dh, kem_context)
-        let pk_rm = recipient.uncompressed_bytes();
-        let mut kem_context = [0u8; ENC_LEN + ENC_LEN];
-        kem_context[..ENC_LEN].copy_from_slice(enc_bytes.as_slice());
-        kem_context[ENC_LEN..].copy_from_slice(&pk_rm);
-
-        let mut shared_secret = SharedSecret::<DhP256HkdfSha256>::default();
-        HkdfSha256::extract_and_expand(&*dh, P256_KEM_SUITE_ID, &kem_context, &mut shared_secret.0)
-            .map_err(|err| AgeError::Crypto(format!("DHKEM extract_and_expand failed: {err}")))?;
-
-        let mut receiver_ctx: AeadCtxR<ChaCha20Poly1305, HkdfSha256, DhP256HkdfSha256> =
-            HkdfSha256::combine_secrets(&OpModeR::Base, shared_secret, HPKE_INFO).into();
-
-        let plaintext = Zeroizing::new(
-            receiver_ctx
-                .open(&self.body, b"")
-                .map_err(|err| AgeError::Crypto(format!("HPKE open failed: {err}")))?,
-        );
-
-        if plaintext.len() != FILE_KEY_BYTES {
+        if plaintext.expose_secret().len() != FILE_KEY_BYTES {
             return Err(AgeError::Crypto(format!(
                 "unexpected unwrapped file key length: {} bytes",
-                plaintext.len()
+                plaintext.expose_secret().len()
             )));
         }
 
         Ok(FileKey::init_with_mut(|fk| {
-            fk.copy_from_slice(&plaintext);
+            fk.copy_from_slice(plaintext.expose_secret());
         }))
     }
 }
@@ -343,10 +314,11 @@ fn compute_p256tagv2_tag(pk_sha256: &[u8; 32], enc_65b: &[u8; ENC_LEN]) -> [u8; 
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use hpke::{OpModeS, single_shot_open, single_shot_seal_with_rng};
-    use p256::{SecretKey, ecdh::diffie_hellman};
+    use hpke::{
+        OpModeR, OpModeS, aead::ChaCha20Poly1305, kdf::HkdfSha256, single_shot_open,
+        single_shot_seal_with_rng,
+    };
+    use p256::SecretKey;
     use rand::RngExt;
 
     use super::*;
@@ -359,18 +331,8 @@ mod tests {
         }
     }
 
-    fn mock_ecdh<'a>(
-        sk: &'a SecretKey,
-        calls: &'a AtomicUsize,
-    ) -> impl Fn(&[u8]) -> Result<Zeroizing<[u8; 32]>, AgeError> + 'a {
-        let scalar = sk.to_nonzero_scalar();
-        move |peer: &[u8]| {
-            calls.fetch_add(1, Ordering::SeqCst);
-            let peer_pk = p256::PublicKey::from_sec1_bytes(peer)
-                .map_err(|err| AgeError::Crypto(format!("invalid peer point: {err}")))?;
-            let shared = diffie_hellman(scalar, peer_pk.as_affine());
-            Ok(Zeroizing::new((*shared.raw_secret_bytes()).into()))
-        }
+    fn hpke_sk(sk: &SecretKey) -> <DhP256HkdfSha256 as KemTrait>::PrivateKey {
+        <DhP256HkdfSha256 as KemTrait>::PrivateKey::from_bytes(&sk.to_bytes()).unwrap()
     }
 
     fn test_keypair(seed_byte: u8) -> (SecretKey, Recipient) {
@@ -420,10 +382,9 @@ mod tests {
     }
 
     #[test]
-    fn wrap_and_unwrap_round_trip_with_ecdh_and_hpke_interop() {
+    fn wrap_and_unwrap_round_trip_and_hpke_interop() {
         let (sk, recipient) = test_keypair(42);
-        let calls = AtomicUsize::new(0);
-        let ecdh = mock_ecdh(&sk, &calls);
+        let hpke_sk = hpke_sk(&sk);
 
         let file_key = test_file_key();
         let mut rng = rand::rng();
@@ -434,18 +395,17 @@ mod tests {
         assert_eq!(stanza.args.len(), 2);
         assert_eq!(stanza.body.len(), BODY_LEN);
 
-        // 1. Round-trip through Stanza and unwrap via our hardware-ECDH adapter
+        // 1. Round-trip through Stanza and unwrap via RecipientLine::unwrap_file_key
         let parsed = RecipientLine::from_stanza(&stanza).expect("parse");
         assert_eq!(parsed.tag, line.tag);
         assert_eq!(parsed.enc.to_bytes(), line.enc.to_bytes());
         assert_eq!(parsed.body, line.body);
-        let unwrapped = parsed.unwrap_file_key(&recipient, &ecdh).expect("unwrap");
+        let unwrapped = parsed
+            .unwrap_file_key::<DhP256HkdfSha256>(&recipient, &hpke_sk)
+            .expect("unwrap");
         assert_eq!(unwrapped.expose_secret(), file_key.expose_secret());
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         // 2. Interop check: standard `hpke` crate one-shot open decrypts our wrapped stanza
-        let hpke_sk =
-            <DhP256HkdfSha256 as KemTrait>::PrivateKey::from_bytes(&sk.to_bytes()).unwrap();
         let opened = single_shot_open::<ChaCha20Poly1305, HkdfSha256, DhP256HkdfSha256>(
             &OpModeR::Base,
             &hpke_sk,
@@ -457,14 +417,11 @@ mod tests {
         .expect("standard hpke open should succeed");
         assert_eq!(opened.as_slice(), file_key.expose_secret());
 
-        // 3. Interop check: standard `hpke` one-shot seal can be unwrapped by our backend
-        let recip_hpke_pk =
-            <DhP256HkdfSha256 as KemTrait>::PublicKey::from_bytes(&recipient.uncompressed_bytes())
-                .unwrap();
+        // 3. Interop check: standard `hpke` one-shot seal can be unwrapped by RecipientLine
         let (enc2, ct2) =
             single_shot_seal_with_rng::<ChaCha20Poly1305, HkdfSha256, DhP256HkdfSha256>(
                 &OpModeS::Base,
-                &recip_hpke_pk,
+                recipient.hpke_public_key(),
                 HPKE_INFO,
                 file_key.expose_secret(),
                 b"",
@@ -483,33 +440,26 @@ mod tests {
         };
         let line2 = RecipientLine::from_stanza(&stanza2).expect("parse standard hpke stanza");
         let unwrapped2 = line2
-            .unwrap_file_key(&recipient, &ecdh)
+            .unwrap_file_key::<DhP256HkdfSha256>(&recipient, &hpke_sk)
             .expect("unwrap standard hpke seal");
         assert_eq!(unwrapped2.expose_secret(), file_key.expose_secret());
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]
-    fn tag_mismatch_never_calls_ecdh() {
+    fn tag_mismatch_returns_error() {
         let (sk, recipient) = test_keypair(9);
         let (_other_sk, other_recipient) = test_keypair(10);
-        let calls = AtomicUsize::new(0);
-        let ecdh = mock_ecdh(&sk, &calls);
+        let hpke_sk = hpke_sk(&sk);
 
         let file_key = test_file_key();
         let mut rng = rand::rng();
         let line = other_recipient.wrap_file_key(&file_key, &mut rng);
 
         let err = line
-            .unwrap_file_key(&recipient, ecdh)
+            .unwrap_file_key::<DhP256HkdfSha256>(&recipient, &hpke_sk)
             .err()
             .expect("must fail with tag mismatch");
         assert!(matches!(err, AgeError::TagMismatch));
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            0,
-            "hardware key_agree must not be called"
-        );
     }
 
     #[test]
@@ -618,35 +568,5 @@ mod tests {
             RecipientLine::from_stanza(&off_curve),
             Err(AgeError::InvalidStanza(_))
         ));
-    }
-
-    #[test]
-    fn ecdh_user_cancelled_and_not_found_propagate() {
-        let (_sk, recipient) = test_keypair(21);
-        let file_key = test_file_key();
-        let mut rng = rand::rng();
-        let line = recipient.wrap_file_key(&file_key, &mut rng);
-
-        let cancelled_calls = AtomicUsize::new(0);
-        let err = line
-            .unwrap_file_key(&recipient, |_| {
-                cancelled_calls.fetch_add(1, Ordering::SeqCst);
-                Err(AgeError::UserCancelled)
-            })
-            .err()
-            .unwrap();
-        assert!(matches!(err, AgeError::UserCancelled));
-        assert_eq!(cancelled_calls.load(Ordering::SeqCst), 1);
-
-        let not_found_calls = AtomicUsize::new(0);
-        let err = line
-            .unwrap_file_key(&recipient, |_| {
-                not_found_calls.fetch_add(1, Ordering::SeqCst);
-                Err(AgeError::NotFound)
-            })
-            .err()
-            .unwrap();
-        assert!(matches!(err, AgeError::NotFound));
-        assert_eq!(not_found_calls.load(Ordering::SeqCst), 1);
     }
 }
