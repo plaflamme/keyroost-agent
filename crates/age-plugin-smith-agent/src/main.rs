@@ -234,17 +234,12 @@ mod tests {
     use super::*;
     use std::io::Cursor;
     use std::os::unix::net::UnixListener;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn temp_socket_path(name: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system time after unix epoch")
-            .as_nanos();
-        env::temp_dir().join(format!(
-            "age-plugin-smith-agent-{name}-{}-{nanos}.sock",
-            std::process::id()
-        ))
+    fn temp_socket_path() -> PathBuf {
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        env::temp_dir().join(format!("ap-{}-{id}.sock", std::process::id()))
     }
 
     struct SocketGuard(PathBuf);
@@ -387,7 +382,7 @@ mod tests {
     #[test]
     fn bidirectional_proxy_streams_and_propagates_eof() {
         for state_machine in [StateMachine::RecipientV1, StateMachine::IdentityV1] {
-            let sock_path = temp_socket_path(state_machine.as_str());
+            let sock_path = temp_socket_path();
             let _guard = SocketGuard(sock_path.clone());
             let listener = UnixListener::bind(&sock_path).unwrap();
 
@@ -446,8 +441,8 @@ mod tests {
             ),
         ];
 
-        for (idx, (header, response)) in cases.into_iter().enumerate() {
-            let sock_path = temp_socket_path(&format!("query-{idx}"));
+        for (header, response) in cases {
+            let sock_path = temp_socket_path();
             let _guard = SocketGuard(sock_path.clone());
             let listener = UnixListener::bind(&sock_path).unwrap();
 
