@@ -145,36 +145,48 @@ where
     }
 }
 
-fn run_bidirectional<R: Read + Send + 'static, W: Write>(
-    mut stream: UnixStream,
-    header: &str,
-    mut input: R,
-    mut output: W,
-) -> io::Result<()> {
-    stream.write_all(header.as_bytes())?;
-    stream.flush()?;
+fn copy_streaming<R: Read, W: Write>(mut reader: R, mut writer: W) -> io::Result<()> {
+    let mut buf = [0u8; 8192];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => {
+                writer.write_all(&buf[..n])?;
+                writer.flush()?;
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
+        }
+    }
+}
 
+fn run_bidirectional<R: Read + Send + 'static, W: Write>(
+    stream: UnixStream,
+    header: &str,
+    input: R,
+    output: W,
+) -> io::Result<()> {
     let mut writer = stream.try_clone()?;
+    writer.write_all(header.as_bytes())?;
+    writer.flush()?;
 
     // Detach the stdin -> socket copy thread so we do not block on stdin after
     // the server closes the socket (age/rage may wait for the plugin to exit
-    // before closing stdin).
+    // before closing stdin). Use explicit read/write+flush rather than
+    // io::copy so Linux splice() does not hold pipe->mutex while blocking.
     thread::spawn(move || {
-        let _ = io::copy(&mut input, &mut writer);
-        let _ = writer.flush();
+        let _ = copy_streaming(input, &mut writer);
         let _ = writer.shutdown(Shutdown::Write);
     });
 
-    io::copy(&mut stream, &mut output)?;
-    output.flush()
+    copy_streaming(stream, output)
 }
 
-fn run_query<W: Write>(mut stream: UnixStream, header: &str, mut output: W) -> io::Result<()> {
+fn run_query<W: Write>(mut stream: UnixStream, header: &str, output: W) -> io::Result<()> {
     stream.write_all(header.as_bytes())?;
     stream.flush()?;
     stream.shutdown(Shutdown::Write)?;
-    io::copy(&mut stream, &mut output)?;
-    output.flush()
+    copy_streaming(stream, output)
 }
 
 fn execute_cli(cli: &Cli) -> Result<(), String> {

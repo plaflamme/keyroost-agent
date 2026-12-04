@@ -88,6 +88,7 @@ let
 
           ssh_socket = "/run/user/1000/smithd/ssh.socket"
           gpg_socket = "/run/user/1000/gnupg/S.gpg-agent"
+          age_socket = "/run/user/1000/smithd/age.socket"
 
           def keyroostctl(args, pin="123456", admin_pin="12345678", mgmt="010203040506070801020304050607080102030405060708", **kwargs):
               env_parts = []
@@ -114,7 +115,7 @@ let
           def wait_for_sshd():
               host.wait_for_unit("sshd.service")
 
-          def wait_for_agent_sockets(ssh=True, gpg=False):
+          def wait_for_agent_sockets(ssh=True, gpg=False, age=False):
               host.wait_for_unit("user@1000.service")
               host.wait_for_unit("home-manager-testuser.service")
               if ssh:
@@ -123,6 +124,9 @@ let
               if gpg:
                   host.wait_for_unit("smithd-gpg.socket", "testuser")
                   host.wait_for_file(gpg_socket)
+              if age:
+                  host.wait_for_unit("smithd-age.socket", "testuser")
+                  host.wait_for_file(age_socket)
 
           def ssh_auth(pub_file):
               cmd = (
