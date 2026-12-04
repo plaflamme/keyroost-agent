@@ -59,19 +59,13 @@ impl Recipient {
         }
     }
 
-    /// Parse a 33-byte compressed SEC-1 P-256 public key into a [`Recipient`].
+    /// Parse a compressed SEC-1 P-256 public key into a [`Recipient`].
     ///
     /// # Errors
     ///
-    /// Returns [`AgeError::InvalidRecipient`] if `bytes` is not 33 bytes or not a
-    /// valid compressed P-256 curve point.
+    /// Returns [`AgeError::InvalidRecipient`] if `bytes` is not a valid
+    /// compressed P-256 curve point.
     pub(crate) fn from_compressed_bytes(bytes: &[u8]) -> Result<Self, AgeError> {
-        if bytes.len() != 33 {
-            return Err(AgeError::InvalidRecipient(format!(
-                "expected 33-byte compressed P-256 point, got {} bytes",
-                bytes.len()
-            )));
-        }
         let compressed = p256::Sec1Point::from_bytes(bytes)
             .map_err(|err| AgeError::InvalidRecipient(format!("invalid SEC-1 point: {err}")))?;
 
@@ -95,7 +89,7 @@ impl Recipient {
         })
     }
 
-    /// Returns the 33-byte compressed SEC-1 encoding of the public key.
+    /// Returns the compressed SEC-1 encoding of the public key.
     #[cfg(test)]
     #[must_use]
     fn compressed_bytes(&self) -> &[u8] {
@@ -108,7 +102,7 @@ impl Recipient {
         &self.pk_recip
     }
 
-    /// Returns `SHA-256(compressed_33B)`.
+    /// Returns `SHA-256(compressed_bytes)`.
     #[must_use]
     pub(crate) fn pk_sha256(&self) -> [u8; 32] {
         Sha256::digest(self.compressed.as_bytes()).into()
