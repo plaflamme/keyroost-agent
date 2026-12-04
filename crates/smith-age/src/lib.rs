@@ -204,10 +204,12 @@ mod tests {
     use age_core::format::{FILE_KEY_BYTES, FileKey, Stanza};
     use age_core::secrecy::ExposeSecret;
     use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
-    use keyroost_piv::{PinPolicy, Slot, TouchPolicy};
     use p256::{SecretKey, ecdh::diffie_hellman, pkcs8::EncodePublicKey};
     use smith_core::{
-        card::{CardOperationOutcome, PivCertificateInfo, Serial},
+        card::{
+            CardOperationOutcome, PivCertificateInfo, PivPinPolicy as PinPolicy, PivSlot as Slot,
+            PivTouchPolicy as TouchPolicy, Serial,
+        },
         pinentry::PinentryEnv,
     };
     use tempfile::TempDir;

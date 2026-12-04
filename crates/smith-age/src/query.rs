@@ -1,7 +1,6 @@
 use std::fmt::Write as _;
 
-use keyroost_piv::Slot;
-use smith_core::card::{CardOperationOutcome, PivCertificateInfo, Serial};
+use smith_core::card::{CardOperationOutcome, PivCertificateInfo, PivSlot as Slot, Serial};
 
 use crate::{
     backend::{

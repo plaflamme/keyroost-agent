@@ -2072,7 +2072,6 @@ dependencies = [
  "bech32",
  "hkdf 0.13.0",
  "hpke",
- "keyroost-piv",
  "p256 0.14.0",
  "rand 0.10.4",
  "sha2 0.11.3",
@@ -2091,7 +2090,6 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "clap-verbosity-flag",
- "keyroost-piv",
  "keyroost-transport",
  "libc",
  "libsystemd",

@@ -1,7 +1,4 @@
-use keyroost_piv::{
-    KeyAlg, PublicKey, Slot,
-    x509::{SigHash, X509Error},
-};
+use keyroost_piv::x509::{SigHash, X509Error};
 use sha2::Digest;
 use ssh_agent_lib::{
     proto::{Identity, PublicCredential},
@@ -13,7 +10,10 @@ use ssh_agent_lib::{
 };
 
 use smith_core::{
-    card::{CardFilter, CardOperationOutcome, PivCard, PivKeyInfo, Serial},
+    card::{
+        CardFilter, CardOperationOutcome, PivCard, PivKeyAlg as KeyAlg, PivKeyInfo,
+        PivPublicKey as PublicKey, PivSlot as Slot, Serial,
+    },
     pinentry::Applet,
 };
 
@@ -211,8 +211,8 @@ fn ssh_public_credentials(
 #[cfg(test)]
 mod tests {
     use super::{PivKeyInfo, key_to_identity, ssh_public_credentials};
-    use keyroost_piv::{KeyAlg, PublicKey, Slot};
     use smith_core::card::Serial;
+    use smith_core::card::{PivKeyAlg as KeyAlg, PivPublicKey as PublicKey, PivSlot as Slot};
     use ssh_agent_lib::{proto::PublicCredential, ssh_key::public::KeyData};
 
     #[test]

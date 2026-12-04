@@ -10,12 +10,11 @@ use hpke::{
     kdf::{HkdfSha256, Kdf as KdfTrait},
     kem::{DhP256HkdfSha256, Kem as KemTrait, SharedSecret},
 };
-use keyroost_piv::Slot;
 use p256::elliptic_curve::sec1::{FromSec1Point, ToSec1Point};
 use rand::CryptoRng;
 use sha2::{Digest, Sha256};
 use smith_core::{
-    card::{CardOperationOutcome, Serial},
+    card::{CardOperationOutcome, PivSlot as Slot, Serial},
     pinentry::PinentryEnv,
 };
 use subtle::ConstantTimeEq;

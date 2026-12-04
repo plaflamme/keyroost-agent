@@ -15,7 +15,6 @@ hpke = { version = "0.15", default-features = false, features = [
     "chacha",
     "nistp",
 ] }
-keyroost-piv = "0.14.0"
 p256 = { version = "0.14", features = ["ecdh", "pkcs8", "std"] }
 rand = "0.10"
 sha2 = "0.11"

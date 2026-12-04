@@ -15,9 +15,8 @@ use tokio::net::UnixListener;
 use tokio::task::JoinSet;
 use tracing::debug;
 
-pub use keyroost_piv::Slot as PivSlot;
 use smith_age::AgeAgent;
-pub use smith_core::card::Serial;
+pub use smith_core::card::{PivSlot, Serial};
 use smith_core::{
     AgentContext, ProtocolAgent,
     card::{self, OpenPgpCard, PivCard},

@@ -4,6 +4,10 @@ mod slots;
 
 use std::sync::{Arc, mpsc};
 
+pub use keyroost_piv::{
+    KeyAlg as PivKeyAlg, PinPolicy as PivPinPolicy, PublicKey as PivPublicKey, Slot as PivSlot,
+    TouchPolicy as PivTouchPolicy,
+};
 use keyroost_piv::{KeyAlg, PinPolicy, PublicKey, Slot, TouchPolicy};
 use keyroost_transport::{PivSession, TransportError};
 use zeroize::Zeroizing;

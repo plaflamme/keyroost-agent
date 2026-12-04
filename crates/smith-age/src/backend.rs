@@ -1,9 +1,11 @@
-use keyroost_piv::{KeyAlg, Slot};
 use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::pkcs8::DecodePublicKey;
 use smith_core::{
     BoxFuture,
-    card::{CardOperationOutcome, PivCard, PivCertificateInfo, Serial},
+    card::{
+        CardOperationOutcome, PivCard, PivCertificateInfo, PivKeyAlg as KeyAlg, PivSlot as Slot,
+        Serial,
+    },
     pinentry::PinentryEnv,
 };
 use x509_cert::{

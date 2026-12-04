@@ -1,8 +1,7 @@
 use std::{fmt, str::FromStr};
 
 use bech32::{Bech32, Hrp, primitives::decode::CheckedHrpstring};
-use keyroost_piv::Slot;
-use smith_core::card::Serial;
+use smith_core::card::{PivSlot as Slot, Serial};
 
 use crate::{
     backend::{retired_slot_from_byte, retired_slot_to_byte},

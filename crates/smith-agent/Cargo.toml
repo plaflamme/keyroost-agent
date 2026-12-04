@@ -12,7 +12,6 @@ path = "src/main.rs"
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 clap-verbosity-flag = { version = "3", features = ["tracing"] }
-keyroost-piv = { version = "0.14.0" }
 keyroost-transport = { version = "0.14.0" }
 smith-age = { path = "../smith-age" }
 smith-core = { path = "../smith-core" }
