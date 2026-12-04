@@ -5,21 +5,21 @@ edition.workspace = true
 description = "SSH agent (ssh-agent) protocol frontend for smith-agent"
 
 [dependencies]
-ecdsa = "0.16"
-keyroost-openpgp = { version = "0.14.0" }
-keyroost-piv = { version = "0.14.0" }
-p256 = "0.13"
-p384 = "0.13"
-p521 = "0.13"
-sha2 = "0.10"
-signature = "2"
+ecdsa = "0.17"
+keyroost-openpgp = { version = "0.17.0" }
+keyroost-piv = { version = "0.17.0" }
+p256 = "0.14"
+p384 = "0.14"
+p521 = "0.14"
+sha2 = "0.11"
+signature = "3"
 smith-core = { path = "../smith-core" }
 ssh-agent-lib = "0.6"
 tokio = { version = "1", default-features = false, features = ["net", "rt"] }
 tracing = "0.1"
 
 [dev-dependencies]
-keyroost-transport = { version = "0.14.0" }
+keyroost-transport = { version = "0.17.0" }
 pcsc = "2.9"
 smith-core = { path = "../smith-core", features = ["test-support"] }
 tokio = { version = "1", default-features = false, features = [
