@@ -21,6 +21,7 @@ tracing = "0.1"
 [dev-dependencies]
 keyroost-transport = { version = "0.14.0" }
 pcsc = "2.9"
+smith-core = { path = "../smith-core", features = ["test-support"] }
 tokio = { version = "1", default-features = false, features = [
     "macros",
     "rt-multi-thread",
